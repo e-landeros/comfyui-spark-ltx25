@@ -58,6 +58,35 @@ echo "curl $*" >>"${CMDLOG:?}"
 [[ " $* " == *whoami* ]] && printf 200 || printf 206
 exit 0
 EOF
+  # models stage (T6) bootstraps hf from .venv/bin/hf; pre-seed a stub so the
+  # env-stage assertions about pip installs stay scoped to T4 behavior
+  cat >"$R/.venv/bin/hf" <<'EOF'
+#!/usr/bin/env bash
+echo "hf $*" >>"${CMDLOG:-/dev/null}"
+f=""; dir=""
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  a="${args[$i]}"
+  case "$a" in
+    --local-dir) dir="${args[$((i+1))]}"; i=$((i+1)); continue ;;
+    download) continue ;;
+    --*) i=$((i+1)); continue ;;
+  esac
+  [[ -z "$f" ]] && f="$a"
+done
+repo="$f"; file=""
+# second positional is the file
+for ((i=0; i<${#args[@]}; i++)); do :; done
+pos=()
+for a in "$@"; do
+  case "$a" in download|--*) continue ;; esac
+  pos+=("$a")
+done
+file="${pos[1]}"
+dest="$dir/$file"; mkdir -p "$(dirname "$dest")"; truncate -s 30000000000 "$dest" 2>/dev/null
+exit 0
+EOF
+  chmod +x "$R/.venv/bin/hf"
   chmod +x "$R/bin/git" "$R/bin/uv" "$R/bin/curl"
 }
 

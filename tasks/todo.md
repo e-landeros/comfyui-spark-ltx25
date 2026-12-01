@@ -34,7 +34,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Verify: A1 first-run path; delete `.env`, re-run prompts; wrong token → clean error.
   - Files: `comfy-setup.sh`, `.env.example` (unchanged)
 
-- [ ] Task 6: setup — model manifest download/verify
+- [x] Task 6: setup — model manifest download/verify
   - Acceptance: parses `scripts/models.env` entries `hf:<repo>|<file>|<models-subdir>|<min-bytes>`; per file: present && size ≥ min → `ok (cached)` else `hf download` with resume; `--check` verifies only, exit 1 listing missing; partial-file interrupted run resumes (no duplicate transfers of complete files).
   - Verify: A3 (delete one file, re-run: exactly one download), A4 (`--check` green).
   - Files: `comfy-setup.sh`, `scripts/models.env`

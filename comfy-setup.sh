@@ -198,6 +198,86 @@ stage_auth() {
     fi
 }
 
+# names each manifest entry whose file is absent/undersized (for --check output)
+models_missing_names() {
+    local tag rfile rest repo file sub min dest sz
+    while IFS='|' read -r tag rfile rest; do
+        [[ "$tag" = MDL && "$rfile" == hf:* ]] || continue
+        file="$(printf '%s' "$rest" | cut -d'|' -f1)"
+        sub="$(printf '%s' "$rest" | cut -d'|' -f2)"
+        min="$(printf '%s' "$rest" | cut -d'|' -f3)"
+        dest="$REPO_ROOT/ComfyUI/models/$file"
+        if [[ ! -f "$dest" ]]; then
+            log "missing: models/$file"
+            continue
+        fi
+        sz=$(wc -c <"$dest" | tr -d ' ')
+        (( sz < min )) && log "undersized: models/$file (${sz}B < ${min}B)"
+    done <"$LIB_DIR/models.env"
+}
+
+# --- manifest models: present AND >= min-bytes, else hf download (resume is
+#     hf's default; never --force-download). --check verifies without mutating.
+models_need_download() {
+    local repo file sub min dest n=0
+    while IFS='|' read -r tag rfile rest; do
+        [[ "$tag" = MDL && "$rfile" == hf:* ]] || continue
+        repo="${rfile#hf:}"
+        file="$(printf '%s' "$rest" | cut -d'|' -f1)"
+        sub="$(printf '%s' "$rest" | cut -d'|' -f2)"
+        min="$(printf '%s' "$rest" | cut -d'|' -f3)"
+        dest="$REPO_ROOT/ComfyUI/models/$file"
+        if [[ -f "$dest" ]]; then
+            local sz; sz=$(wc -c <"$dest" | tr -d ' ')
+            (( sz >= min )) || { n=$((n+1)); continue; }
+        else
+            n=$((n+1))
+        fi
+    done <"$LIB_DIR/models.env"
+    return $(( n > 0 ? 0 : 1 ))  # 0 = something needs downloading
+}
+
+download_models() {
+    local repo file sub min dest line
+    while IFS='|' read -r line; do
+        [[ "$line" != MDL* ]] && continue
+        repo="$(printf '%s' "$line" | cut -d'|' -f2)"
+        repo="${repo#hf:}"
+        file="$(printf '%s' "$line" | cut -d'|' -f3)"
+        sub="$(printf '%s' "$line" | cut -d'|' -f4)"
+        min="$(printf '%s' "$line" | cut -d'|' -f5)"
+        dest="$REPO_ROOT/ComfyUI/models/$file"
+        if [[ -f "$dest" ]]; then
+            local sz; sz=$(wc -c <"$dest" | tr -d ' ')
+            if (( sz >= min )); then
+                log "model $sub/$(basename "$file"): ok (cached)"
+                continue
+            fi
+            log "model $sub/$(basename "$file"): undersized ($sz < $min) — re-downloading"
+        else
+            log "model $sub/$(basename "$file"): missing — downloading"
+        fi
+        mkdir -p "$REPO_ROOT/ComfyUI/models"
+        hf download "$repo" "$file" --local-dir "$REPO_ROOT/ComfyUI/models"
+        sz=0
+        [[ -f "$dest" ]] && sz=$(wc -c <"$dest" | tr -d ' ')
+        (( sz >= min )) || die "download did not produce $dest (${sz}B; expected >= ${min}B)"
+    done <"$LIB_DIR/models.env"
+}
+
+# --- stage models: ensure hf CLI, then download-or-skip per manifest entry
+stage_models() {
+    local py="$REPO_ROOT/.venv/bin/python"
+    if [[ ! -x "$REPO_ROOT/.venv/bin/hf" ]]; then
+        log "installing huggingface_hub CLI into .venv"
+        uv pip install --python "$py" "huggingface_hub"
+    fi
+    PATH="$REPO_ROOT/.venv/bin:$PATH"
+    download_models
+    state_set stage_models "done"
+    log "stage models: ok"
+}
+
 # --- check-only mode: report missing pieces, exit 1 if anything is absent
 check_env() {
     local missing=0
@@ -208,6 +288,10 @@ check_env() {
         missing=1
     fi
     verify_torch || { log "missing/broken: torch import in .venv"; missing=1; }
+    if models_need_download; then
+        models_missing_names
+        missing=1
+    fi
     if (( missing )); then
         log "check: env incomplete (see missing items above)"
         return 1
@@ -237,7 +321,8 @@ main() {
 
     stage_env
     stage_auth
-    log "setup: env+auth stages complete; models stage arrives in task 6"
+    stage_models
+    log "setup: env+auth+models stages complete; loras stage arrives in task 7"
 }
 
 main "$@"
