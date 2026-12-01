@@ -36,7 +36,7 @@ for f in "${sh_files[@]}"; do
 
   # run shellcheck when available
   if command -v shellcheck >/dev/null 2>&1; then
-    if ! shellcheck "$f" 2>&1; then
+    if ! shellcheck -x "$f" 2>&1; then
       status="FAIL(shellcheck) $status"
       fail=1
     fi
