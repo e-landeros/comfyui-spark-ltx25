@@ -70,7 +70,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Verify: lint docs pass (`markdownlint` optional); owner reads it once (their blog links it).
   - Files: `README.md`
 
-- [ ] Task 11: GitHub publish
+- [x] Task 11: GitHub publish
   - Acceptance: `gh repo create e-landeros/comfyui-spark-ltx25 --public --source . --push`; description + topics `dgx-spark,comfyui,ltx-2,ltx-video`; `git log` contains no token values; default branch `main`.
   - Verify: repo visible logged-out; `.env` not in tree; CI-less lint run recorded in commit message.
   - Files: remote config only
