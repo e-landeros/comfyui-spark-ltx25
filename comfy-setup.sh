@@ -2,12 +2,15 @@
 # comfy-setup.sh — idempotent installer/repairer for ComfyUI + LTX-2.5.
 # First run: uv + venv + torch(cu130) + ComfyUI + model downloads (one token prompt).
 # Every later run: verify each piece, repair only what is missing.
-# Stages land in Tasks 4-7 (tasks/todo.md); this skeleton wires arg parsing + help.
+# Stage env lives here (tasks/todo T4); auth/models/loras stages arrive in T5-T7.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib.sh"
 
 CHECK_ONLY=0
 WITH_LORAS="${LTX_WITH_LORAS:-}"
+
+COMFYUI_URL="https://github.com/comfyanonymous/ComfyUI"
+TORCH_INDEX="https://download.pytorch.org/whl/cu130"
 
 usage() {
     cat <<EOF
@@ -21,16 +24,127 @@ Options:
   --help         show this help and exit
 
 Environment:
+  COMFYUI_TAG=<tag>    pin a ComfyUI release (default: newest stable tag)
   LTX_WITH_LORAS=1|0   force-yes / force-skip the IC-LoRA prompt
   HF_TOKEN             taken from .env when present; prompted for otherwise
 EOF
+}
+
+# --- uv on PATH or installed to ~/.local/bin (astral.sh installer, no sudo)
+ensure_uv() {
+    if command -v uv >/dev/null 2>&1; then
+        log "uv: ok ($(command -v uv))"
+        return 0
+    fi
+    local uvbin="$HOME/.local/bin/uv"
+    if [[ -x "$uvbin" ]]; then
+        PATH="$HOME/.local/bin:$PATH"
+        log "uv: ok ($uvbin)"
+        return 0
+    fi
+    log "installing uv to ~/.local/bin"
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh
+    PATH="$HOME/.local/bin:$PATH"
+    command -v uv >/dev/null 2>&1 || die "uv install did not produce a runnable binary"
+}
+
+# --- newest stable ComfyUI tag: plain vX.Y[.Z] tags, version-sorted
+latest_comfyui_tag() {
+    local tag
+    tag="$(git ls-remote --tags --refs "$COMFYUI_URL" \
+        | awk -F/ '{print $NF}' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1)"
+    [[ -n "$tag" ]] || die "could not resolve newest ComfyUI tag — check network"
+    printf '%s' "$tag"
+}
+
+# --- torch + ComdyUI deps into .venv; cu130 index first, PyPI for the rest
+install_torch_and_reqs() {
+    local py="$REPO_ROOT/.venv/bin/python"
+    log "installing torch+torchvision (cu130) — large download"
+    uv pip install --python "$py" torch torchvision --index-url "$TORCH_INDEX"
+    log "installing ComfyUI requirements"
+    uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/requirements.txt"
+}
+
+# --- verify the venv really imports torch and sees CUDA (cheap, always runs)
+verify_torch() {
+    local py="$REPO_ROOT/.venv/bin/python"
+    [[ -x "$py" ]] || return 1
+    "$py" -c 'import torch; print(torch.__version__, torch.cuda.is_available())' >/dev/null 2>&1
+}
+
+# --- stage env: uv + venv + torch(cu130) + ComfyUI checkout at a pinned tag.
+#     Skips work recorded done in state, but ALWAYS re-verifies the venv: a venv
+#     that no longer imports is repaired by re-running the installs.
+stage_env() {
+    local cur
+    cur="$(state_get stage_env)"
+    local stage_done=0
+    [[ "$cur" = "done" ]] && stage_done=1
+
+    if (( ! stage_done )); then
+        ensure_uv
+        if [[ ! -x "$REPO_ROOT/.venv/bin/python" ]]; then
+            log "creating .venv (python 3.12)"
+            uv venv "$REPO_ROOT/.venv" --python 3.12
+        fi
+        local tag want
+        want="${COMFYUI_TAG:-$(state_get comfyui_tag)}"
+        if [[ ! -d "$REPO_ROOT/ComfyUI" ]]; then
+            tag="${want:-$(latest_comfyui_tag)}"
+            log "cloning ComfyUI at $tag"
+            git clone --no-checkout --filter=blob:none "$COMFYUI_URL" "$REPO_ROOT/ComfyUI"
+            git -C "$REPO_ROOT/ComfyUI" checkout --quiet "$tag"
+            state_set comfyui_tag "$tag"
+        fi
+        install_torch_and_reqs
+    fi
+
+    if verify_torch; then
+        state_set stage_env "done"
+        if (( stage_done )); then
+            log "stage env: ok (cached)"
+        else
+            log "stage env: ok"
+        fi
+        return 0
+    fi
+
+    if (( stage_done )); then
+        warn "stage env: recorded done but venv is broken — repairing"
+        ensure_uv
+        install_torch_and_reqs
+        verify_torch || die "venv repair failed: torch still not importable (.venv may need deleting)"
+        state_set stage_env "done"
+        log "stage env: ok (repaired)"
+        return 0
+    fi
+
+    die "stage env: install failed — torch not importable in .venv"
+}
+
+# --- check-only mode: report missing pieces, exit 1 if anything is absent
+check_env() {
+    local missing=0
+    command -v uv >/dev/null 2>&1 || { log "missing: uv"; missing=1; }
+    [[ -x "$REPO_ROOT/.venv/bin/python" ]] || { log "missing: .venv (python 3.12)"; missing=1; }
+    if [[ ! -d "$REPO_ROOT/ComfyUI" ]]; then
+        log "missing: ComfyUI checkout"
+        missing=1
+    fi
+    verify_torch || { log "missing/broken: torch import in .venv"; missing=1; }
+    if (( missing )); then
+        log "check: env incomplete (see missing items above)"
+        return 1
+    fi
+    log "check: env ok"
 }
 
 main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --check) CHECK_ONLY=1 ;;
-            --with-loras) WITH_LORAS=1 ;;
+            --with-loras) WITH_LORAS=1 ;;  # consumed by the T7 loras stage
             --help) usage; return 0 ;;
             *) err "unknown option: $1"; usage >&2; return 2 ;;
         esac
@@ -38,8 +152,16 @@ main() {
     done
 
     load_config
-    log "setup: skeleton (stages arrive in tasks 4-7); check=$CHECK_ONLY loras=${WITH_LORAS:-prompt}"
-    return 0
+    # loras preference: env beats flag; consumed by the T7 stage, echoed for now
+    WITH_LORAS="${LTX_WITH_LORAS:-$WITH_LORAS}"
+    [[ -n "$WITH_LORAS" ]] && log "loras preference noted: $WITH_LORAS"
+    if (( CHECK_ONLY )); then
+        check_env
+        return $?
+    fi
+
+    stage_env
+    log "setup: env stage complete; auth/models stages arrive in tasks 5-6"
 }
 
 main "$@"

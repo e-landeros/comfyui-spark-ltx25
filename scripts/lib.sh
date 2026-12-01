@@ -100,3 +100,23 @@ pid_write() {  # pid_write <name> <pid>
 pid_clear() {  # pid_clear <name>
     rm -f "$(pid_file "$1")"
 }
+
+# --- setup-state key/value store: state/setup.state, one KEY=value per line.
+#     state_get prints the value (empty when absent); state_set writes atomically
+#     (tmp+mv) so an interrupted run never leaves a half-written marker.
+state_file() { printf '%s/setup.state' "$STATE_DIR"; }
+
+state_get() {  # state_get <key> -> value or empty
+    local f; f="$(state_file)"
+    [[ -f "$f" ]] || return 0
+    grep -E "^$1=" "$f" | tail -1 | cut -d= -f2-
+}
+
+state_set() {  # state_set <key> <value>
+    local f tmp; f="$(state_file)"
+    mkdir -p "$STATE_DIR"
+    tmp="$f.tmp.$$"
+    grep -vE "^$1=" "$f" 2>/dev/null >"$tmp" || true
+    printf '%s=%s\n' "$1" "$2" >>"$tmp"
+    mv "$tmp" "$f"
+}

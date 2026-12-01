@@ -24,7 +24,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
 
 ## Phase 2: Setup path
 
-- [ ] Task 4: setup — environment stage (uv, venv, torch cu130, ComfyUI clone at latest stable)
+- [x] Task 4: setup — environment stage (uv, venv, torch cu130, ComfyUI clone at latest stable)
   - Acceptance: installs uv to `~/.local/bin` if `command -v uv` fails; `uv venv .venv --python 3.12`; `uv pip install torch torchvision --index-url …/cu130` then `-r ComfyUI/requirements.txt`; clones ComfyUI at newest stable tag (git ls-remote sorted), records `comfyui_tag=<tag>` in `state/setup.state`; stage skips when state says done but still verifies `.venv/bin/python -c "import torch; torch.cuda.is_available()"`.
   - Verify: `bash -n`; on Spark: stage completes, re-run prints `stage env: ok (cached)`; A2 row.
   - Files: `comfy-setup.sh`
