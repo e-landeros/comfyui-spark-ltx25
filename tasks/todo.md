@@ -9,18 +9,18 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Verify: `./scripts/lint.sh` → 0; `git status --porcelain` clean of ignored paths.
   - Files: `.gitignore`, `.env.example`, `LICENSE`, `state/.gitkeep`, `scripts/lint.sh`
 
-- [ ] Task 2: `scripts/config.env` — every knob with a comment
+- [x] Task 2: `scripts/config.env` — every knob with a comment
   - Acceptance: defines `PORT=8188 HOST=0.0.0.0 MEM_WARN_GIB=70 DISK_WARN_GIB=100 STOP_WAIT_S=60 COMFYUI_TAG=` (empty = resolve latest stable) and `LOG_KEEP=5`; sourced twice without side effects.
   - Verify: `bash -c 'source scripts/config.env; source scripts/config.env; echo $PORT'` → 8188.
   - Files: `scripts/config.env`
 
-- [ ] Task 3: `scripts/lib.sh` + three skeleton entrypoints
+- [x] Task 3: `scripts/lib.sh` + three skeleton entrypoints
   - Acceptance: `log/warn/err/die`, `require_linux`, `mem_available_gib`, `top_mem_procs N`, `load_config`, `read_env_file`, pidfile `read/check/write/clear` helpers exist; each entrypoint accepts `--help`, parses known flags, and exits 0 on `--help` without touching state.
   - Verify: `./scripts/lint.sh` green; `./comfy-setup.sh --help && ./comfy-start.sh --help && ./comfy-stop.sh --help`; `bash -c 'source scripts/lib.sh; mem_available_gib'` prints a number on macOS dev and Linux.
   - Files: `scripts/lib.sh`, `comfy-setup.sh`, `comfy-start.sh`, `comfy-stop.sh`
 
 ### Checkpoint: Foundation
-- [ ] lint gate green; all `--help`s render; lib helpers spot-checked in a scratch shell.
+- [x] lint gate green; all `--help`s render; lib helpers spot-checked in a scratch shell.
 
 ## Phase 2: Setup path
 
