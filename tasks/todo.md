@@ -1,0 +1,83 @@
+# Task List: comfyui-spark-ltx25
+
+Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
+
+## Phase 1: Foundation
+
+- [ ] Task 1: Repo plumbing (.gitignore, .env.example, LICENSE, state/.gitkeep, scripts/lint.sh)
+  - Acceptance: `scripts/lint.sh` runs `shellcheck` + `bash -n` over all `*.sh` and exits 0 on an empty tree; `.env.example` contains only `HF_TOKEN=`; `.gitignore` covers `.env .venv/ ComfyUI/ state/*!gitkeep`.
+  - Verify: `./scripts/lint.sh` → 0; `git status --porcelain` clean of ignored paths.
+  - Files: `.gitignore`, `.env.example`, `LICENSE`, `state/.gitkeep`, `scripts/lint.sh`
+
+- [ ] Task 2: `scripts/config.env` — every knob with a comment
+  - Acceptance: defines `PORT=8188 HOST=0.0.0.0 MEM_WARN_GIB=70 DISK_WARN_GIB=100 STOP_WAIT_S=60 COMFYUI_TAG=` (empty = resolve latest stable) and `LOG_KEEP=5`; sourced twice without side effects.
+  - Verify: `bash -c 'source scripts/config.env; source scripts/config.env; echo $PORT'` → 8188.
+  - Files: `scripts/config.env`
+
+- [ ] Task 3: `scripts/lib.sh` + three skeleton entrypoints
+  - Acceptance: `log/warn/err/die`, `require_linux`, `mem_available_gib`, `top_mem_procs N`, `load_config`, `read_env_file`, pidfile `read/check/write/clear` helpers exist; each entrypoint accepts `--help`, parses known flags, and exits 0 on `--help` without touching state.
+  - Verify: `./scripts/lint.sh` green; `./comfy-setup.sh --help && ./comfy-start.sh --help && ./comfy-stop.sh --help`; `bash -c 'source scripts/lib.sh; mem_available_gib'` prints a number on macOS dev and Linux.
+  - Files: `scripts/lib.sh`, `comfy-setup.sh`, `comfy-start.sh`, `comfy-stop.sh`
+
+### Checkpoint: Foundation
+- [ ] lint gate green; all `--help`s render; lib helpers spot-checked in a scratch shell.
+
+## Phase 2: Setup path
+
+- [ ] Task 4: setup — environment stage (uv, venv, torch cu130, ComfyUI clone at latest stable)
+  - Acceptance: installs uv to `~/.local/bin` if `command -v uv` fails; `uv venv .venv --python 3.12`; `uv pip install torch torchvision --index-url …/cu130` then `-r ComfyUI/requirements.txt`; clones ComfyUI at newest stable tag (git ls-remote sorted), records `comfyui_tag=<tag>` in `state/setup.state`; stage skips when state says done but still verifies `.venv/bin/python -c "import torch; torch.cuda.is_available()"`.
+  - Verify: `bash -n`; on Spark: stage completes, re-run prints `stage env: ok (cached)`; A2 row.
+  - Files: `comfy-setup.sh`
+
+- [ ] Task 5: setup — HF auth stage (`.env` prompt/verify)
+  - Acceptance: loads `.env` if present else prompts (read -s, writes mode 600); verifies via `whoami-v2` and ranged HEAD (expects 206/200) on `Lightricks/LTX-2.5` gated file; 401 → re-prompt once then die with fix-it text; network error → distinct message; exports `HF_TOKEN` for later stages.
+  - Verify: A1 first-run path; delete `.env`, re-run prompts; wrong token → clean error.
+  - Files: `comfy-setup.sh`, `.env.example` (unchanged)
+
+- [ ] Task 6: setup — model manifest download/verify
+  - Acceptance: parses `scripts/models.env` entries `hf:<repo>|<file>|<models-subdir>|<min-bytes>`; per file: present && size ≥ min → `ok (cached)` else `hf download` with resume; `--check` verifies only, exit 1 listing missing; partial-file interrupted run resumes (no duplicate transfers of complete files).
+  - Verify: A3 (delete one file, re-run: exactly one download), A4 (`--check` green).
+  - Files: `comfy-setup.sh`, `scripts/models.env`
+
+- [ ] Task 7: setup — IC-LoRA opt-in block
+  - Acceptance: first-run (no `loras_done` in state) prompts `Download official IC-LoRAs now? [y/N]`; `LTX_WITH_LORAS=1` forces yes, `LTX_WITH_LORAS=0` forces skip silently; yes → downloads commented block of `scripts/models.env` into `loras/`; records `loras_done=1`; re-runs never re-prompt.
+  - Verify: A10; prompt path + env-forced path + silent-skip path.
+  - Files: `comfy-setup.sh`, `scripts/models.env`
+
+### Checkpoint: Setup
+- [ ] A1–A4 + A10 logic walked; `--check` idempotent; no download restarts on complete files.
+
+## Phase 3: Run/stop path
+
+- [ ] Task 8: `comfy-start.sh` — preflight + detached launch
+  - Acceptance: already-running detection = pidfile pid alive AND cmdline contains ComfyUI `main.py` (stale pidfile cleaned with notice); disk free ≥ `DISK_WARN_GIB` else warn; memory report: available GiB vs `MEM_WARN_GIB`, on warn prints `top_mem_procs 5` table + "shut down workloads; nothing was changed", still starts; writes `state/comfy.pid` + `state/start.baseline` (pre-launch available MiB); `nohup … >state/comfy.log` with `--listen $HOST --port $PORT`; echoes URL; `--foreground` execs attached instead.
+  - Verify: A5 (hog running → table printed, starts), A6 (double start no-ops, exit 0).
+  - Files: `comfy-start.sh`
+
+- [ ] Task 9: `comfy-stop.sh` — graceful stop + memory verification
+  - Acceptance: no pidfile/not-running → `not running`, exit 0; SIGTERM → poll up to `STOP_WAIT_S` → SIGKILL fallback; after exit polls `mem_available_gib` until ≥ baseline − 5 GiB or `--wait` expires; prints `memory released (available NN GiB)` or `still settling; top consumers:` table; never signals any pid but its own recorded one.
+  - Verify: A8, A9; stale-pidfile path; kill-wait path with a stub sleeper process in a test.
+  - Files: `comfy-stop.sh`
+
+### Checkpoint: Lifecycle
+- [ ] A5–A9 verified (off-Spark: stub-process tests + code review; on-Spark: full pass at T12).
+
+## Phase 4: Publish
+
+- [ ] Task 10: README (blog-facing)
+  - Acceptance: contains quickstart (3 commands), the 6-file manifest w/ sizes + repos, full 15-adapter IC-LoRA table w/ sizes, memory story (128 GB unified; ~60–80 GB during generation; 70 GiB warn threshold), disk pictures (45/60/80+ GB), troubleshooting (401 gated, disk, page-cache `available` note), license note (Apache-2 code / LTX community weights), link to spec.
+  - Verify: lint docs pass (`markdownlint` optional); owner reads it once (their blog links it).
+  - Files: `README.md`
+
+- [ ] Task 11: GitHub publish
+  - Acceptance: `gh repo create e-landeros/comfyui-spark-ltx25 --public --source . --push`; description + topics `dgx-spark,comfyui,ltx-2,ltx-video`; `git log` contains no token values; default branch `main`.
+  - Verify: repo visible logged-out; `.env` not in tree; CI-less lint run recorded in commit message.
+  - Files: remote config only
+
+- [ ] Task 12: Spark acceptance run (owner on hardware)
+  - Acceptance: A1→A10 executed on the Spark; each row checked off in README acceptance section; any failure gets a fix commit + re-run before closing.
+  - Verify: the A-matrix, all green, on the DGX Spark.
+  - Files: `README.md` (acceptance ticks), fixes as needed
+
+### Checkpoint: Complete
+- [ ] Spec Success Criteria 1–7 mapped: 1→A2/A4, 2→A5, 3→A7, 4→A8, 5→T10 review, 6→lint gate, 7→T11 secret sweep.
