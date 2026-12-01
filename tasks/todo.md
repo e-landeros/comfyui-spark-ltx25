@@ -39,13 +39,13 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Verify: A3 (delete one file, re-run: exactly one download), A4 (`--check` green).
   - Files: `comfy-setup.sh`, `scripts/models.env`
 
-- [ ] Task 7: setup — IC-LoRA opt-in block
+- [x] Task 7: setup — IC-LoRA opt-in block
   - Acceptance: first-run (no `loras_done` in state) prompts `Download official IC-LoRAs now? [y/N]`; `LTX_WITH_LORAS=1` forces yes, `LTX_WITH_LORAS=0` forces skip silently; yes → downloads commented block of `scripts/models.env` into `loras/`; records `loras_done=1`; re-runs never re-prompt.
   - Verify: A10; prompt path + env-forced path + silent-skip path.
   - Files: `comfy-setup.sh`, `scripts/models.env`
 
 ### Checkpoint: Setup
-- [ ] A1–A4 + A10 logic walked; `--check` idempotent; no download restarts on complete files.
+- [x] A1–A4 + A10 logic walked; `--check` idempotent; no download restarts on complete files.
 
 ## Phase 3: Run/stop path
 
