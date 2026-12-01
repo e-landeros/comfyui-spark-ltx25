@@ -8,6 +8,13 @@ Built for the DGX Spark's 128 GB unified memory, where ComfyUI shares the machin
 training runs and anything else you have going: starting is cheap and warn-only, stopping is
 verified.
 
+**Scope, on purpose: one DGX Spark, LTX-2.5 workflows, nothing else.** Not multi-node, not
+DGX workstation/monarch topologies, not other models (SDXL/Flux/Wan) or ComfyUI custom-node
+packs. Every default — the cu130 wheels, the 70 GiB memory threshold, the 45 GB model
+manifest, the single pidfile — assumes one GB10 box and one model family. If you want the
+broader tool, ComfyUI's own manager handles it; these scripts handle exactly the case the
+name advertises.
+
 ## Quickstart
 
 ```bash
