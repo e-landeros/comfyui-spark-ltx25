@@ -278,6 +278,104 @@ stage_models() {
     log "stage models: ok"
 }
 
+# --- loras manifest: the COMMENTED (#MDL|...|loras|...) block of models.env,
+#     opt-in only. Same cached/undersized/missing rules as the core stage.
+loras_missing_names() {
+    local line file min dest sz
+    while IFS= read -r line; do
+        line="${line#\#}"
+        file="loras/$(printf '%s' "$line" | cut -d'|' -f3)"
+        min="$(printf '%s' "$line" | cut -d'|' -f5)"
+        dest="$REPO_ROOT/ComfyUI/models/$file"
+        if [[ ! -f "$dest" ]]; then
+            log "missing: models/$file"
+            continue
+        fi
+        sz=$(wc -c <"$dest" | tr -d ' ')
+        (( sz < min )) && log "undersized: models/$file (${sz}B < ${min}B)"
+    done < <(grep -E '^#MDL\|.*\|loras\|' "$LIB_DIR/models.env")
+}
+
+loras_need_download() {  # rc 0 = at least one lora absent/undersized
+    local line file min dest sz n=0
+    while IFS= read -r line; do
+        line="${line#\#}"
+        file="loras/$(printf '%s' "$line" | cut -d'|' -f3)"
+        min="$(printf '%s' "$line" | cut -d'|' -f5)"
+        dest="$REPO_ROOT/ComfyUI/models/$file"
+        if [[ -f "$dest" ]]; then
+            sz=$(wc -c <"$dest" | tr -d ' ')
+            (( sz >= min )) || n=$((n+1))
+        else
+            n=$((n+1))
+        fi
+    done < <(grep -E '^#MDL\|.*\|loras\|' "$LIB_DIR/models.env")
+    return $(( n > 0 ? 0 : 1 ))
+}
+
+download_loras() {
+    local line repo file min dest sz
+    while IFS= read -r line; do
+        line="${line#\#}"
+        repo="$(printf '%s' "$line" | cut -d'|' -f2)"
+        repo="${repo#hf:}"
+        file="loras/$(printf '%s' "$line" | cut -d'|' -f3)"
+        min="$(printf '%s' "$line" | cut -d'|' -f5)"
+        dest="$REPO_ROOT/ComfyUI/models/$file"
+        if [[ -f "$dest" ]]; then
+            sz=$(wc -c <"$dest" | tr -d ' ')
+            if (( sz >= min )); then
+                log "lora $file: ok (cached)"
+                continue
+            fi
+            log "lora $file: undersized ($sz < $min) — re-downloading"
+        else
+            log "lora $file: missing — downloading"
+        fi
+        mkdir -p "$REPO_ROOT/ComfyUI/models/loras"
+        hf download "$repo" "$(basename "$file")" --local-dir "$REPO_ROOT/ComfyUI/models/loras"
+        sz=0
+        [[ -f "$dest" ]] && sz=$(wc -c <"$dest" | tr -d ' ')
+        (( sz >= min )) || die "download did not produce $dest (${sz}B; expected >= ${min}B)"
+    done < <(grep -E '^#MDL\|.*\|loras\|' "$LIB_DIR/models.env")
+}
+
+# --- opt-in decision. Precedence: LTX_WITH_LORAS env / --with-loras flag
+#     (re-decides every run: 1 = yes, 0 = silent skip) over the recorded state;
+#     undecided first runs get one [y/N] prompt.
+wants_loras() {  # rc 0 = download loras this run
+    case "$WITH_LORAS" in
+        1) return 0 ;;
+        0) return 1 ;;
+    esac
+    local cur
+    cur="$(state_get loras_done)"
+    case "$cur" in
+        1) return 0 ;;
+        0) return 1 ;;
+    esac
+    printf 'Download official IC-LoRAs now? [y/N] '
+    local ans=""
+    read -r ans || true
+    printf '%s\n' "${ans:-N}" >&2   # echo the (defaulted) answer for the transcript
+    [[ "$ans" == [yY]* ]]
+}
+
+stage_loras() {
+    if wants_loras; then
+        if loras_need_download; then
+            download_loras
+        else
+            log "stage loras: ok (cached)"
+        fi
+        state_set loras_done 1
+        log "stage loras: ok"
+    else
+        state_set loras_done 0
+        log "stage loras: skipped (opt in later: LTX_WITH_LORAS=1 ./comfy-setup.sh)"
+    fi
+}
+
 # --- check-only mode: report missing pieces, exit 1 if anything is absent
 check_env() {
     local missing=0
@@ -292,6 +390,10 @@ check_env() {
         models_missing_names
         missing=1
     fi
+    if (( WITH_LORAS == 1 )) && loras_need_download; then
+        loras_missing_names
+        missing=1
+    fi
     if (( missing )); then
         log "check: env incomplete (see missing items above)"
         return 1
@@ -303,7 +405,7 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --check) CHECK_ONLY=1 ;;
-            --with-loras) WITH_LORAS=1 ;;  # consumed by the T7 loras stage
+            --with-loras) WITH_LORAS=1 ;;
             --help) usage; return 0 ;;
             *) err "unknown option: $1"; usage >&2; return 2 ;;
         esac
@@ -311,9 +413,8 @@ main() {
     done
 
     load_config
-    # loras preference: env beats flag; consumed by the T7 stage, echoed for now
+    # env beats flag; empty = decided by state, else the first-run prompt
     WITH_LORAS="${LTX_WITH_LORAS:-$WITH_LORAS}"
-    [[ -n "$WITH_LORAS" ]] && log "loras preference noted: $WITH_LORAS"
     if (( CHECK_ONLY )); then
         check_env
         return $?
@@ -322,7 +423,8 @@ main() {
     stage_env
     stage_auth
     stage_models
-    log "setup: env+auth+models stages complete; loras stage arrives in task 7"
+    stage_loras
+    log "setup: complete — start with ./comfy-start.sh (web UI on :${PORT})"
 }
 
 main "$@"
