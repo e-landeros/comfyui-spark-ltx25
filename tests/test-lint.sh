@@ -64,7 +64,7 @@ for pat in '^\.env$' '^\.venv/$' '^ComfyUI/$' '^state/'; do
   if grep -qE "$pat" .gitignore; then ok ".gitignore: /$pat/"; else bad ".gitignore: /$pat/"; fi
 done
 ignored=1
-for p in .env .venv/x ComfyUI/x state/x docs/x; do
+for p in .env .venv/x ComfyUI/x state/x docs/intent/x; do
   git check-ignore -q "$p" || ignored=0
 done
 if [[ $ignored = 1 ]]; then ok ".gitignore actually ignores (git check-ignore)"; else bad ".gitignore actually ignores"; fi
