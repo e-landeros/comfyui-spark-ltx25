@@ -65,7 +65,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
 
 ## Phase 4: Publish
 
-- [ ] Task 10: README (blog-facing)
+- [x] Task 10: README (blog-facing)
   - Acceptance: contains quickstart (3 commands), the 6-file manifest w/ sizes + repos, full 15-adapter IC-LoRA table w/ sizes, memory story (128 GB unified; ~60–80 GB during generation; 70 GiB warn threshold), disk pictures (45/60/80+ GB), troubleshooting (401 gated, disk, page-cache `available` note), license note (Apache-2 code / LTX community weights), link to spec.
   - Verify: lint docs pass (`markdownlint` optional); owner reads it once (their blog links it).
   - Files: `README.md`
