@@ -54,13 +54,14 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Verify: A5 (hog running → table printed, starts), A6 (double start no-ops, exit 0).
   - Files: `comfy-start.sh`
 
-- [ ] Task 9: `comfy-stop.sh` — graceful stop + memory verification
+- [x] Task 9: `comfy-stop.sh` — graceful stop + memory verification
   - Acceptance: no pidfile/not-running → `not running`, exit 0; SIGTERM → poll up to `STOP_WAIT_S` → SIGKILL fallback; after exit polls `mem_available_gib` until ≥ baseline − 5 GiB or `--wait` expires; prints `memory released (available NN GiB)` or `still settling; top consumers:` table; never signals any pid but its own recorded one.
   - Verify: A8, A9; stale-pidfile path; kill-wait path with a stub sleeper process in a test.
   - Files: `comfy-stop.sh`
 
 ### Checkpoint: Lifecycle
 - [ ] A5–A9 verified (off-Spark: stub-process tests + code review; on-Spark: full pass at T12).
+  - A5/A6: `tests/test-comfy-start.sh` green; A8/A9: `tests/test-comfy-stop.sh` green; A7 on-Spark only.
 
 ## Phase 4: Publish
 
