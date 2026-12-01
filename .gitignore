@@ -1,0 +1,16 @@
+# local intent notes — not part of the published repo
+/docs/
+
+# macOS
+.DS_Store
+
+# environment / secrets
+.env
+
+# runtime state
+state/*
+!state/.gitkeep
+
+# venv + vendored checkout (created by comfy-setup.sh)
+.venv/
+ComfyUI/
