@@ -123,6 +123,81 @@ stage_env() {
     die "stage env: install failed — torch not importable in .venv"
 }
 
+# --- silent curl; prints only the HTTP code (or empty on transport failure)
+http_code() {  # http_code <url> [extra curl args...]
+    local url="$1"; shift
+    curl -s -o /dev/null -w '%{http_code}' "$@" "$url"
+}
+
+# --- HF token verification: whoami-v2 (token valid?) + ranged HEAD on the gated
+#     LTX-2.5 repo (token must READ the files stage models will download).
+#     rc 0 = verified; 2 = bad token (401/403); 3 = network/server trouble.
+verify_hf_token() {
+    local token="$1" code
+    code="$(http_code https://huggingface.co/api/whoami-v2 -H "Authorization: Bearer $token")" || return 3
+    case "$code" in
+        200) ;;
+        401 | 403) return 2 ;;
+        *) return 3 ;;
+    esac
+    code="$(http_code \
+        "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-video-vae-bf16.safetensors" \
+        -H "Authorization: Bearer $token" -H "Range: bytes=0-99" --head)" || return 3
+    case "$code" in
+        200 | 206 | 302) return 0 ;;  # 302 = CDN redirect w/o -L; 206 = ranged ok: both prove read access
+        401 | 403) return 2 ;;
+        *) return 3 ;;
+    esac
+}
+
+# --- masked token prompt; persists .env mode 600; prints the token on stdout
+prompt_hf_token() {
+    local token
+    printf 'Create a token at https://huggingface.co/settings/tokens (read access).\n'
+    read -r -s -p "HF token: " token
+    printf '\n'
+    [[ -n "$token" ]] || die "empty token -- nothing to verify"
+    umask 177
+    printf 'HF_TOKEN=%s\n' "$token" >"$REPO_ROOT/.env"
+    printf '%s\n' "$token"
+}
+
+# --- load-or-prompt, verify; ONE re-prompt when a stored token gets 401;
+#     distinct errors for bad-credentials vs network. Exports HF_TOKEN.
+stage_auth() {
+    local token="" source="stored"
+    if [[ -n "${HF_TOKEN:-}" ]]; then
+        token="$HF_TOKEN"; source="environment"
+    elif [[ -f "$REPO_ROOT/.env" ]]; then
+        read_env_file "$REPO_ROOT/.env"
+        token="${HF_TOKEN:-}"
+    fi
+    if [[ -z "$token" ]]; then
+        token="$(prompt_hf_token)"
+        source="prompt"
+    fi
+    log "stage auth: verifying token ($source)"
+
+    local vrc=0
+    verify_hf_token "$token" || vrc=$?
+    if [[ $vrc = 2 && "$source" != prompt ]]; then
+        warn "stored token rejected (401) -- prompt once more"
+        token="$(prompt_hf_token)"
+        source="prompt"
+        verify_hf_token "$token" || vrc=$?
+    fi
+
+    if [[ $vrc = 0 ]]; then
+        export HF_TOKEN="$token"
+        state_set stage_auth "done"
+        log "stage auth: ok"
+    elif [[ $vrc = 2 ]]; then
+        die "token rejected by huggingface.co (401). Create a working token at https://huggingface.co/settings/tokens, then re-run."
+    else
+        die "cannot reach huggingface.co -- check network/DNS and re-run (token NOT modified; verification only)"
+    fi
+}
+
 # --- check-only mode: report missing pieces, exit 1 if anything is absent
 check_env() {
     local missing=0
@@ -161,7 +236,8 @@ main() {
     fi
 
     stage_env
-    log "setup: env stage complete; auth/models stages arrive in tasks 5-6"
+    stage_auth
+    log "setup: env+auth stages complete; models stage arrives in task 6"
 }
 
 main "$@"

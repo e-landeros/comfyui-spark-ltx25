@@ -29,7 +29,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Verify: `bash -n`; on Spark: stage completes, re-run prints `stage env: ok (cached)`; A2 row.
   - Files: `comfy-setup.sh`
 
-- [ ] Task 5: setup — HF auth stage (`.env` prompt/verify)
+- [x] Task 5: setup — HF auth stage (`.env` prompt/verify)
   - Acceptance: loads `.env` if present else prompts (read -s, writes mode 600); verifies via `whoami-v2` and ranged HEAD (expects 206/200) on `Lightricks/LTX-2.5` gated file; 401 → re-prompt once then die with fix-it text; network error → distinct message; exports `HF_TOKEN` for later stages.
   - Verify: A1 first-run path; delete `.env`, re-run prompts; wrong token → clean error.
   - Files: `comfy-setup.sh`, `.env.example` (unchanged)

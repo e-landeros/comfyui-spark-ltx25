@@ -50,7 +50,15 @@ PYEOF
 fi
 exit 0
 EOF
-  chmod +x "$R/bin/git" "$R/bin/uv"
+  # auth stage (T5) runs after env: seed a token + curl stub so it verifies ok
+  printf 'HF_TOKEN=hf_setuptok1234567890\n' >"$R/.env"
+  cat >"$R/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "curl $*" >>"${CMDLOG:?}"
+[[ " $* " == *whoami* ]] && printf 200 || printf 206
+exit 0
+EOF
+  chmod +x "$R/bin/git" "$R/bin/uv" "$R/bin/curl"
 }
 
 # seed_venv <repo>: pre-existing .venv (as after a prior real run) for cached/repair tests
