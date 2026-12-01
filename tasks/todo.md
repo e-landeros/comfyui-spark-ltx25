@@ -4,7 +4,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
 
 ## Phase 1: Foundation
 
-- [ ] Task 1: Repo plumbing (.gitignore, .env.example, LICENSE, state/.gitkeep, scripts/lint.sh)
+- [x] Task 1: Repo plumbing (.gitignore, .env.example, LICENSE, state/.gitkeep, scripts/lint.sh)
   - Acceptance: `scripts/lint.sh` runs `shellcheck` + `bash -n` over all `*.sh` and exits 0 on an empty tree; `.env.example` contains only `HF_TOKEN=`; `.gitignore` covers `.env .venv/ ComfyUI/ state/*!gitkeep`.
   - Verify: `./scripts/lint.sh` → 0; `git status --porcelain` clean of ignored paths.
   - Files: `.gitignore`, `.env.example`, `LICENSE`, `state/.gitkeep`, `scripts/lint.sh`
