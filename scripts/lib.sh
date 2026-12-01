@@ -73,9 +73,12 @@ top_mem_procs() {
         ps -eo rss:12,pid:8,comm:32 --sort=-rss | awk -v n="$n" \
             'NR>1 && NF {printf "%6.0f MB  %7s  %s\n", $1/1024, $2, $3; if (++c>=n) exit}'
     else
+        # darwin: ps lacks --sort; awk emits all rows sorted later by sort. No
+        # `head` tail: under set -o pipefail the early-close SIGPIPE (141) would
+        # kill callers; awk's n-row cap makes head redundant anyway.
         ps -eo rss,pid,comm | awk -v n="$n" \
-            'NR>1 && NF {printf "%6.0f MB  %7s  %s\n", $1/1024, $2, $3; if (++c>=n) exit}' \
-            | sort -rn | head -n "$n"
+            'NR>1 && NF {printf "%6.0f MB  %7s  %s\n", $1/1024, $2, $3}' \
+            | sort -rn | awk -v n="$n" '$NF!="" {print; if (++c>=n) exit}'
     fi
 }
 
