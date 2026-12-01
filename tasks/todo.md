@@ -49,7 +49,7 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
 
 ## Phase 3: Run/stop path
 
-- [ ] Task 8: `comfy-start.sh` — preflight + detached launch
+- [x] Task 8: `comfy-start.sh` — preflight + detached launch
   - Acceptance: already-running detection = pidfile pid alive AND cmdline contains ComfyUI `main.py` (stale pidfile cleaned with notice); disk free ≥ `DISK_WARN_GIB` else warn; memory report: available GiB vs `MEM_WARN_GIB`, on warn prints `top_mem_procs 5` table + "shut down workloads; nothing was changed", still starts; writes `state/comfy.pid` + `state/start.baseline` (pre-launch available MiB); `nohup … >state/comfy.log` with `--listen $HOST --port $PORT`; echoes URL; `--foreground` execs attached instead.
   - Verify: A5 (hog running → table printed, starts), A6 (double start no-ops, exit 0).
   - Files: `comfy-start.sh`
