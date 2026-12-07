@@ -9,7 +9,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib.sh"
 CHECK_ONLY=0
 WITH_LORAS="${LTX_WITH_LORAS:-}"
 
-COMFYUI_URL="https://github.com/comfyanonymous/ComfyUI"
+COMFYUI_URL="https://github.com/Comfy-Org/ComfyUI"
 TORCH_INDEX="https://download.pytorch.org/whl/cu130"
 
 usage() {
@@ -51,58 +51,95 @@ ensure_uv() {
 # --- newest stable ComfyUI tag: plain vX.Y[.Z] tags, version-sorted
 latest_comfyui_tag() {
     local tag
-    tag="$(git ls-remote --tags --refs "$COMFYUI_URL" \
-        | awk -F/ '{print $NF}' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1)"
+    tag="$(git ls-remote --tags --refs "$COMFYUI_URL" 2>/dev/null \
+        | awk -F/ '{print $NF}' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)"
     [[ -n "$tag" ]] || die "could not resolve newest ComfyUI tag — check network"
     printf '%s' "$tag"
 }
 
-# --- torch + ComdyUI deps into .venv; cu130 index first, PyPI for the rest
+# --- torch + ComfyUI deps into .venv; cu130 index first, extra-index for reqs
 install_torch_and_reqs() {
     local py="$REPO_ROOT/.venv/bin/python"
-    log "installing torch+torchvision (cu130) — large download"
-    uv pip install --python "$py" torch torchvision --index-url "$TORCH_INDEX"
+    log "installing torch+torchvision+torchaudio (cu130) — large download"
+    uv pip install --python "$py" torch torchvision torchaudio --index-url "$TORCH_INDEX"
     log "installing ComfyUI requirements"
-    uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/requirements.txt"
+    uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/requirements.txt" --extra-index-url "$TORCH_INDEX"
 }
 
-# --- verify the venv really imports torch and sees CUDA (cheap, always runs)
+# --- verify the venv imports torch/torchvision/torchaudio with CUDA support
 verify_torch() {
     local py="$REPO_ROOT/.venv/bin/python"
     [[ -x "$py" ]] || return 1
-    "$py" -c 'import torch; print(torch.__version__, torch.cuda.is_available())' >/dev/null 2>&1
+    "$py" -c 'import torch, torchvision, torchaudio; assert torch.version.cuda, "CPU-only torch"; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())' >/dev/null 2>&1
+}
+
+# --- true iff ComfyUI checkout has a valid git work tree and entrypoints
+comfyui_checkout_ok() {
+    [[ -f "$REPO_ROOT/ComfyUI/main.py" && -f "$REPO_ROOT/ComfyUI/requirements.txt" ]] \
+        && git -C "$REPO_ROOT/ComfyUI" rev-parse --is-inside-work-tree >/dev/null 2>&1
+}
+
+# --- clone ComfyUI at tag into a staging dir and swap cleanly (preserving models/)
+clone_comfyui() {
+    local tag="$1" tmp="$REPO_ROOT/ComfyUI.tmp.$$"
+    rm -rf "$tmp"
+    log "cloning ComfyUI at $tag"
+    git clone --no-checkout --filter=blob:none "$COMFYUI_URL" "$tmp"
+    git -C "$tmp" checkout --quiet "$tag"
+    if [[ -d "$REPO_ROOT/ComfyUI/models" ]]; then
+        rm -rf "$tmp/models"
+        mv "$REPO_ROOT/ComfyUI/models" "$tmp/models"
+    fi
+    rm -rf "$REPO_ROOT/ComfyUI"
+    mv "$tmp" "$REPO_ROOT/ComfyUI"
+    state_set comfyui_tag "$tag"
 }
 
 # --- stage env: uv + venv + torch(cu130) + ComfyUI checkout at a pinned tag.
-#     Skips work recorded done in state, but ALWAYS re-verifies the venv: a venv
-#     that no longer imports is repaired by re-running the installs.
+#     Skips work recorded done in state, but ALWAYS re-verifies the checkout and
+#     venv: a missing checkout or broken venv is repaired automatically.
 stage_env() {
-    local cur
+    local cur recorded_tag want tag
     cur="$(state_get stage_env)"
     local stage_done=0
     [[ "$cur" = "done" ]] && stage_done=1
 
-    if (( ! stage_done )); then
+    local need_install=0
+    (( ! stage_done )) && need_install=1
+
+    if ! comfyui_checkout_ok; then
+        (( stage_done )) && warn "stage env: ComfyUI checkout missing or incomplete — repairing"
+        need_install=1
+    fi
+
+    if (( need_install )); then
         ensure_uv
         if [[ ! -x "$REPO_ROOT/.venv/bin/python" ]]; then
             log "creating .venv (python 3.12)"
             uv venv "$REPO_ROOT/.venv" --python 3.12
         fi
-        local tag want
-        want="${COMFYUI_TAG:-$(state_get comfyui_tag)}"
-        if [[ ! -d "$REPO_ROOT/ComfyUI" ]]; then
+        recorded_tag="$(state_get comfyui_tag)"
+        want="${COMFYUI_TAG:-$recorded_tag}"
+        if ! comfyui_checkout_ok; then
             tag="${want:-$(latest_comfyui_tag)}"
-            log "cloning ComfyUI at $tag"
-            git clone --no-checkout --filter=blob:none "$COMFYUI_URL" "$REPO_ROOT/ComfyUI"
-            git -C "$REPO_ROOT/ComfyUI" checkout --quiet "$tag"
-            state_set comfyui_tag "$tag"
+            clone_comfyui "$tag"
         fi
         install_torch_and_reqs
     fi
 
+    # Recover or check tag metadata when checkout exists
+    recorded_tag="$(state_get comfyui_tag)"
+    if [[ -z "$recorded_tag" ]] && comfyui_checkout_ok; then
+        recorded_tag="$(git -C "$REPO_ROOT/ComfyUI" describe --tags --exact-match 2>/dev/null || true)"
+        if [[ -n "$recorded_tag" ]]; then state_set comfyui_tag "$recorded_tag"; fi
+    fi
+    if [[ -n "${COMFYUI_TAG:-}" && -n "$recorded_tag" && "$COMFYUI_TAG" != "$recorded_tag" ]]; then
+        warn "ComfyUI is at $recorded_tag (requested COMFYUI_TAG=$COMFYUI_TAG); remove ComfyUI/ or checkout manually to switch"
+    fi
+
     if verify_torch; then
         state_set stage_env "done"
-        if (( stage_done )); then
+        if (( ! need_install )); then
             log "stage env: ok (cached)"
         else
             log "stage env: ok"
@@ -126,7 +163,7 @@ stage_env() {
 # --- silent curl; prints only the HTTP code (or empty on transport failure)
 http_code() {  # http_code <url> [extra curl args...]
     local url="$1"; shift
-    curl -s -o /dev/null -w '%{http_code}' "$@" "$url"
+    curl -s --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' "$@" "$url"
 }
 
 # --- HF token verification: whoami-v2 (token valid?) + ranged HEAD on the gated
@@ -150,15 +187,18 @@ verify_hf_token() {
     esac
 }
 
-# --- masked token prompt; persists .env mode 600; prints the token on stdout
+# --- masked token prompt; persists .env mode 600; prints the token on stdout.
+#     UI text goes to stderr so $(prompt_hf_token) captures ONLY the token.
+#     Note: .env is sourced as shell, so values must be shell-safe.
 prompt_hf_token() {
-    local token
-    printf 'Create a token at https://huggingface.co/settings/tokens (read access).\n'
-    read -r -s -p "HF token: " token
-    printf '\n'
-    [[ -n "$token" ]] || die "empty token -- nothing to verify"
-    umask 177
-    printf 'HF_TOKEN=%s\n' "$token" >"$REPO_ROOT/.env"
+    local token=""
+    printf 'Create a token at https://huggingface.co/settings/tokens (read access).\n' >&2
+    read -r -s -p "HF token: " token || true
+    printf '\n' >&2
+    token="${token%$'\r'}"
+    [[ -n "$token" ]] || die "empty token -- nothing to verify (set HF_TOKEN or run interactively)"
+    (umask 177; printf 'HF_TOKEN=%s\n' "$token" >"$REPO_ROOT/.env")
+    chmod 600 "$REPO_ROOT/.env"
     printf '%s\n' "$token"
 }
 
@@ -184,6 +224,7 @@ stage_auth() {
         warn "stored token rejected (401) -- prompt once more"
         token="$(prompt_hf_token)"
         source="prompt"
+        vrc=0
         verify_hf_token "$token" || vrc=$?
     fi
 
@@ -378,19 +419,27 @@ stage_loras() {
 
 # --- check-only mode: report missing pieces, exit 1 if anything is absent
 check_env() {
-    local missing=0
-    command -v uv >/dev/null 2>&1 || { log "missing: uv"; missing=1; }
+    local missing=0 check_loras=0
+    if ! command -v uv >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/uv" ]]; then
+        log "missing: uv"; missing=1
+    fi
     [[ -x "$REPO_ROOT/.venv/bin/python" ]] || { log "missing: .venv (python 3.12)"; missing=1; }
-    if [[ ! -d "$REPO_ROOT/ComfyUI" ]]; then
+    if [[ ! -x "$REPO_ROOT/.venv/bin/hf" ]] && ! command -v hf >/dev/null 2>&1; then
+        log "missing: huggingface_hub CLI (.venv/bin/hf)"; missing=1
+    fi
+    if ! comfyui_checkout_ok; then
         log "missing: ComfyUI checkout"
         missing=1
     fi
-    verify_torch || { log "missing/broken: torch import in .venv"; missing=1; }
+    verify_torch || { log "missing/broken: torch/CUDA wheel import in .venv"; missing=1; }
     if models_need_download; then
         models_missing_names
         missing=1
     fi
-    if (( WITH_LORAS == 1 )) && loras_need_download; then
+    if [[ "$WITH_LORAS" = 1 ]] || [[ -z "$WITH_LORAS" && "$(state_get loras_done)" = 1 ]]; then
+        check_loras=1
+    fi
+    if (( check_loras )) && loras_need_download; then
         loras_missing_names
         missing=1
     fi

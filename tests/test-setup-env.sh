@@ -24,12 +24,33 @@ make_repo() {
   cat >"$R/bin/git" <<'EOF'
 #!/usr/bin/env bash
 echo "git $*" >>"${CMDLOG:?}"
+if [[ "${GIT_FAIL_LS:-0}" = 1 && " $* " == *" ls-remote "* ]]; then
+  exit 128
+fi
 case " $* " in
   *" ls-remote "*)
     printf 'ref\trefs/tags/v0.9.1\nref\trefs/tags/v0.10.1\nref\trefs/tags/v0.46.4\nref\trefs/tags/v0.47.0\n'
     exit 0 ;;
   *" clone "*)
-    dest="${*: -1}"; mkdir -p "$dest"; printf stub >"$dest/STUB"; exit 0 ;;
+    dest="${*: -1}"; mkdir -p "$dest/.git"; printf stub >"$dest/STUB"; exit 0 ;;
+  *" checkout "*)
+    # Support git -C <dir> checkout ...
+    if [[ "$1" = "-C" ]]; then
+      dir="$2"
+      : >"$dir/main.py"; : >"$dir/requirements.txt"
+      printf '%s\n' "${*: -1}" >"$dir/.tag"
+    fi
+    exit 0 ;;
+  *" rev-parse "*)
+    if [[ "$1" = "-C" && -d "$2/.git" ]]; then
+      echo true; exit 0
+    fi
+    exit 128 ;;
+  *" describe "*)
+    if [[ "$1" = "-C" && -f "$2/.tag" ]]; then
+      cat "$2/.tag"; exit 0
+    fi
+    exit 128 ;;
 esac
 exit 0
 EOF
@@ -100,11 +121,11 @@ seed_venv() {
 # run_setup <repo> [args...] — runs the SANDBOX copy of comfy-setup.sh inside the sandbox
 run_setup() {
   local R="$1"; shift
-  (cd "$R" && PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" 2>/dev/null)
+  (cd "$R" && PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" </dev/null 2>/dev/null)
 }
 run_setup_rc() {
   local R="$1"; shift
-  (cd "$R" && PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" >/dev/null 2>&1); echo $?
+  (cd "$R" && PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" </dev/null >/dev/null 2>&1); echo $?
 }
 
 # ---------------------------------------------------------------- happy path
@@ -119,11 +140,16 @@ else
   bad "uv venv --python 3.12 invoked ($(grep 'uv venv' "$d/cmdlog"))"
 fi
 
-# torch/torchvision from the cu130 index; ComfyUI requirements installed after torch
-if tr -s ' ' <"$d/cmdlog" | grep -q "uv pip install .*torch.*--index-url https://download.pytorch.org/whl/cu130"; then
-  ok "torch cu130 install present"
+# torch/torchvision/torchaudio from the cu130 index; ComfyUI requirements use --extra-index-url cu130
+if tr -s ' ' <"$d/cmdlog" | grep -q "uv pip install .*torch torchvision torchaudio.*--index-url https://download.pytorch.org/whl/cu130"; then
+  ok "torch+torchvision+torchaudio cu130 install present"
 else
-  bad "torch cu130 install present ($(grep 'uv pip install' "$d/cmdlog" | head -1))"
+  bad "torch+torchvision+torchaudio cu130 install present ($(grep 'uv pip install' "$d/cmdlog" | head -1))"
+fi
+if tr -s ' ' <"$d/cmdlog" | grep -q "uv pip install .*requirements.txt.*--extra-index-url https://download.pytorch.org/whl/cu130"; then
+  ok "requirements.txt passes --extra-index-url cu130"
+else
+  bad "requirements.txt passes --extra-index-url cu130 ($(grep 'requirements.txt' "$d/cmdlog" | head -1))"
 fi
 tord=$(grep -n "torch" "$d/cmdlog" | head -1 | cut -d: -f1)
 rord=$(grep -n "requirements" "$d/cmdlog" | head -1 | cut -d: -f1)
@@ -147,8 +173,12 @@ else
   bad "newest tag wins ($(grep -e clone -e checkout "$d/cmdlog" | tr '\n' ' '))"
 fi
 
-# venv python import verification ran
-if grep -q "py -c" "$d/cmdlog"; then ok "torch verify via venv python"; else bad "torch verify via venv python"; fi
+# venv python import verification ran and checked torchaudio + cuda wheel
+if grep -q "py -c" "$d/cmdlog" && grep "py -c" "$d/cmdlog" | grep -q "torchaudio" && grep "py -c" "$d/cmdlog" | grep -q "version.cuda"; then
+  ok "torch verify checks torchaudio and torch.version.cuda"
+else
+  bad "torch verify checks torchaudio and torch.version.cuda ($(grep 'py -c' "$d/cmdlog" | head -1))"
+fi
 rm -rf "$d"
 
 # ---------------------------------------------------------------- cached re-run (A2)
@@ -207,6 +237,53 @@ run_setup "$d2" >/dev/null 2>&1
 crc2="$(run_setup_rc "$d2" --check)"
 if [[ $crc2 = 0 ]]; then ok "--check green on complete install"; else bad "--check green on complete install (rc=$crc2)"; fi
 rm -rf "$d" "$d2"
+
+# ---------------------------------------------------------------- partial/deleted ComfyUI + --check edge cases
+d="$(mktemp -d)"; make_repo "$d"
+run_setup "$d" >/dev/null 2>&1
+# Simulate partial/broken ComfyUI dir while stage_env=done
+rm -rf "$d/ComfyUI"; mkdir -p "$d/ComfyUI"
+: >"$d/cmdlog"
+run_setup "$d" >/dev/null 2>&1
+if [[ -f "$d/ComfyUI/main.py" ]] && grep -q "clone .*ComfyUI" "$d/cmdlog"; then
+  ok "partial ComfyUI dir repaired even when stage_env=done"
+else
+  bad "partial ComfyUI dir NOT repaired when stage_env=done"
+fi
+rm -rf "$d"
+
+# --check fails when ComfyUI exists without main.py, finds ~/.local/bin/uv, and checks opted-in loras
+d="$(mktemp -d)"; make_repo "$d"
+run_setup "$d" >/dev/null 2>&1
+rm -f "$d/ComfyUI/main.py"
+crc_nomain="$(run_setup_rc "$d" --check)"
+if [[ "$crc_nomain" != 0 ]]; then ok "--check fails when ComfyUI/main.py missing"; else bad "--check passed without ComfyUI/main.py"; fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+run_setup "$d" >/dev/null 2>&1
+mkdir -p "$d/fakehome/.local/bin"
+mv "$d/bin/uv" "$d/fakehome/.local/bin/uv"
+crc_localuv="$(cd "$d" && HOME="$d/fakehome" PATH="$d/bin:/usr/bin:/bin" CMDLOG="$d/cmdlog" bash "$d/comfy-setup.sh" --check </dev/null >/dev/null 2>&1; echo $?)"
+if [[ "$crc_localuv" = 0 ]]; then ok "--check finds ~/.local/bin/uv even when not on PATH"; else bad "--check failed for ~/.local/bin/uv (rc=$crc_localuv)"; fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+run_setup "$d" --with-loras >/dev/null 2>&1
+rm -f "$d/ComfyUI/models/loras/"*.safetensors
+crc_loras="$(run_setup_rc "$d" --check)"
+if [[ "$crc_loras" != 0 ]]; then ok "--check checks loras when loras_done=1 in state"; else bad "--check ignored missing loras when loras_done=1"; fi
+rm -rf "$d"
+
+# network failure in latest_comfyui_tag surfaces friendly error
+d="$(mktemp -d)"; make_repo "$d"
+errout="$(cd "$d" && GIT_FAIL_LS=1 PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" bash "$d/comfy-setup.sh" </dev/null 2>&1)"; rc=$?
+if [[ $rc != 0 && "$errout" == *"could not resolve newest ComfyUI tag"* ]]; then
+  ok "ls-remote failure surfaces friendly die message"
+else
+  bad "ls-remote failure message missing (rc=$rc out='$errout')"
+fi
+rm -rf "$d"
 
 # ---------------------------------------------------------------- repo invariants
 if bash -n "$REPO/comfy-setup.sh" && shellcheck -x "$REPO/comfy-setup.sh" >/dev/null 2>&1; then

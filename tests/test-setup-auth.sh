@@ -20,7 +20,9 @@ make_repo() {
   (cd "$REPO" && git ls-files -z) | (cd "$R" && while IFS= read -r -d '' f; do
     mkdir -p "$(dirname "$f")"; cp "$REPO/$f" "$f"; done)
   chmod +x "$R/comfy-setup.sh"
-  mkdir -p "$R/state" "$R/bin" "$R/.venv/bin"
+  mkdir -p "$R/state" "$R/bin" "$R/.venv/bin" "$R/ComfyUI/.git"
+  : >"$R/ComfyUI/main.py"
+  : >"$R/ComfyUI/requirements.txt"
   : >"$R/cmdlog"
   cat >"$R/bin/git" <<'EOF'
 #!/usr/bin/env bash
@@ -29,7 +31,12 @@ case " $* " in
   *" ls-remote "*)
     printf 'ref\trefs/tags/v0.47.0\n'; exit 0 ;;
   *" clone "*)
-    dest="${*: -1}"; mkdir -p "$dest"; printf stub >"$dest/STUB"; exit 0 ;;
+    dest="${*: -1}"; mkdir -p "$dest/.git"; printf stub >"$dest/STUB"; exit 0 ;;
+  *" checkout "*)
+    if [[ "$1" = "-C" ]]; then : >"$2/main.py"; : >"$2/requirements.txt"; fi
+    exit 0 ;;
+  *" rev-parse "*)
+    echo true; exit 0 ;;
 esac
 exit 0
 EOF
@@ -58,23 +65,47 @@ code=0
 case "$mode" in
   badtok)   code=401 ;;
   headfail) code=$([[ "$*" == *whoami* ]] && echo 200 || echo 503) ;;
+  retry)
+    if [[ "$*" == *"Bearer hf_badtoken"* ]]; then
+      code=401
+    else
+      code=$([[ "$*" == *whoami* ]] && echo 200 || echo 206)
+    fi ;;
   *)        code=$([[ "$*" == *whoami* ]] && echo 200 || echo 206) ;;
 esac
 # -o /dev/null -w '%{http_code}': print just the code
 printf '%s\n' "$code"
 exit 0
 EOF
-  chmod +x "$R/bin/git" "$R/bin/uv" "$R/bin/curl"
+  cat >"$R/.venv/bin/hf" <<'EOF'
+#!/usr/bin/env bash
+echo "hf $*" >>"${CMDLOG:?}"
+pos=(); local_dir=""
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  a="${args[$i]}"
+  case "$a" in
+    --local-dir) local_dir="${args[$((i+1))]}"; i=$((i+1)); continue ;;
+    download|--*) continue ;;
+  esac
+  pos+=("$a")
+done
+dest="$local_dir/${pos[1]}"
+mkdir -p "$(dirname "$dest")"
+truncate -s 30000000000 "$dest" 2>/dev/null
+exit 0
+EOF
+  chmod +x "$R/bin/git" "$R/bin/uv" "$R/bin/curl" "$R/.venv/bin/hf"
 }
 
 # run_setup <repo> [args...] — env vars come from the caller via prefix assignment
 run_setup() {
   local R="$1"; shift
-  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" 2>/dev/null)
+  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" </dev/null 2>/dev/null)
 }
 run_setup_rc() {
   local R="$1"; shift
-  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" >/dev/null 2>&1); echo $?
+  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" bash "$R/comfy-setup.sh" "$@" </dev/null >/dev/null 2>&1); echo $?
 }
 
 # ---------------------------------------------------------------- 1. .env present: no prompt, token verified, exported
@@ -102,6 +133,11 @@ if grep "curl" "$d/cmdlog" | grep -q "Authorization: Bearer $TOKEN_TEST"; then
 else
   bad "no Bearer auth in curl calls"
 fi
+if grep "curl" "$d/cmdlog" | grep -q -- "--connect-timeout" && grep "curl" "$d/cmdlog" | grep -q -- "--max-time"; then
+  ok "curl calls pass --connect-timeout and --max-time"
+else
+  bad "curl calls missing timeout flags ($(grep curl "$d/cmdlog" | head -1))"
+fi
 # no prompt issued when .env present (stdin never read -> prompt string absent)
 if [[ "$out" != *"token:"* && "$out" != *"paste"* ]]; then
   ok "no prompt when .env present"
@@ -112,21 +148,36 @@ rm -rf "$d"
 
 # ---------------------------------------------------------------- 2. no .env: prompt (masked) writes .env 600
 d="$(mktemp -d)"; make_repo "$d"
-out="$(cd "$d" && printf '%s\n' "$TOKEN_TEST" | env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=ok bash "$d/comfy-setup.sh" 2>/dev/null)"
+out="$(cd "$d" && printf '%s\nN\n' "$TOKEN_TEST" | env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=ok bash "$d/comfy-setup.sh" 2>/dev/null)"
 if [[ "$out" == *oken* ]]; then ok "prompts when .env absent"; else bad "prompts when .env absent (out='$out')"; fi
-if [[ -f "$d/.env" ]] && grep -q "$TOKEN_TEST" "$d/.env"; then
-  ok "token persisted to .env"
+if [[ -f "$d/.env" ]] && [[ "$(cat "$d/.env")" = "HF_TOKEN=$TOKEN_TEST" ]]; then
+  ok "token persisted cleanly to .env (single line, no prompt text)"
 else
-  bad "token persisted to .env"
+  bad "token persisted cleanly to .env (got: $(cat "$d/.env" 2>/dev/null | tr '\n' '|'))"
+fi
+if grep "curl" "$d/cmdlog" | grep -q "Authorization: Bearer $TOKEN_TEST "; then
+  ok "prompted token sent cleanly in Bearer header"
+else
+  bad "prompted token corrupted in Bearer header ($(grep curl "$d/cmdlog" | head -2 | tr '\n' '|'))"
 fi
 perm="$(stat -f%Lp "$d/.env" 2>/dev/null || stat -c%a "$d/.env" 2>/dev/null)"
 if [[ "$perm" = 600 ]]; then ok ".env written mode 600 (got $perm)"; else bad ".env mode 600 (got $perm)"; fi
 rm -rf "$d"
 
-# ---------------------------------------------------------------- 3. env var beats file; garbage token -> re-prompt once -> die
+# ---------------------------------------------------------------- 2b. EOF on prompt gives clear error
+d="$(mktemp -d)"; make_repo "$d"
+errout="$(cd "$d" && env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" bash "$d/comfy-setup.sh" </dev/null 2>&1)"; rc=$?
+if [[ $rc != 0 && "$errout" == *"empty token"* ]]; then
+  ok "EOF on token prompt dies with clear message"
+else
+  bad "EOF on token prompt message (rc=$rc out='$errout')"
+fi
+rm -rf "$d"
+
+# ---------------------------------------------------------------- 3. env var beats file; garbage token -> re-prompt once -> succeed
 d="$(mktemp -d)"; make_repo "$d"
 printf 'HF_TOKEN=hf_oldtoken\n' >"$d/.env"
-out="$(CURLMODE=badtok HF_TOKEN=hf_envvar1 run_setup "$d" </dev/null 2>/dev/null)"
+out="$(CURLMODE=badtok HF_TOKEN=hf_envvar1 run_setup "$d" 2>/dev/null)"
 if grep "curl" "$d/cmdlog" | grep -q "hf_envvar1"; then
   ok "HF_TOKEN env beats .env file"
 else
@@ -135,11 +186,22 @@ fi
 rm -rf "$d"
 
 d="$(mktemp -d)"; make_repo "$d"
-# bad token in .env; feed one good retry on stdin -> setup must re-prompt exactly once then succeed
+# bad token in .env with loose perms (644); feed good retry on stdin -> must succeed and tighten to 600
 printf 'HF_TOKEN=hf_badtoken\n' >"$d/.env"
-out="$(cd "$d" && printf '%s\n' "$TOKEN_TEST" | env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=retry bash "$d/comfy-setup.sh" 2>/dev/null)"
-:
-# CURLMODE=retry: first whoami 401, second 200 — extend stub below if needed; skip here
+chmod 644 "$d/.env"
+(cd "$d" && printf '%s\nN\n' "$TOKEN_TEST" | env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=retry bash "$d/comfy-setup.sh" >/dev/null 2>&1); rc=$?
+if [[ $rc = 0 ]]; then
+  ok "CURLMODE=retry: valid re-prompted token succeeds after 401"
+else
+  bad "CURLMODE=retry: valid re-prompted token failed (rc=$rc)"
+fi
+if [[ -f "$d/.env" ]] && [[ "$(cat "$d/.env")" = "HF_TOKEN=$TOKEN_TEST" ]]; then
+  ok "CURLMODE=retry: new token persisted to .env"
+else
+  bad "CURLMODE=retry: .env content wrong ($(cat "$d/.env" 2>/dev/null | tr '\n' '|'))"
+fi
+perm="$(stat -f%Lp "$d/.env" 2>/dev/null || stat -c%a "$d/.env" 2>/dev/null)"
+if [[ "$perm" = 600 ]]; then ok "CURLMODE=retry: .env tightened to mode 600 (got $perm)"; else bad "CURLMODE=retry: .env mode 600 (got $perm)"; fi
 rm -rf "$d"
 
 # ---------------------------------------------------------------- 4. 401 twice -> die with fix-it text

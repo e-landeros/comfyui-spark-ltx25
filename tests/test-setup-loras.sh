@@ -22,12 +22,19 @@ make_repo() {
   (cd "$REPO" && git ls-files -z) | (cd "$R" && while IFS= read -r -d '' f; do
     mkdir -p "$(dirname "$f")"; cp "$REPO/$f" "$f"; done)
   chmod +x "$R/comfy-setup.sh"
-  mkdir -p "$R/state" "$R/bin" "$R/.venv/bin" "$R/ComfyUI"
+  mkdir -p "$R/state" "$R/bin" "$R/.venv/bin" "$R/ComfyUI/.git"
+  : >"$R/ComfyUI/main.py"
+  : >"$R/ComfyUI/requirements.txt"
   : >"$R/cmdlog"
   printf 'HF_TOKEN=hf_testtoken1234567890\n' >"$R/.env"
   cat >"$R/bin/git" <<'EOF'
 #!/usr/bin/env bash
-echo "git $*" >>"${CMDLOG:?}"; exit 0
+echo "git $*" >>"${CMDLOG:?}"
+case " $* " in
+  *" ls-remote "*) printf 'ref\trefs/tags/v0.47.0\n' ;;
+  *" rev-parse "*) echo true ;;
+esac
+exit 0
 EOF
   cat >"$R/bin/uv" <<'EOF'
 #!/usr/bin/env bash
