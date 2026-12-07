@@ -119,3 +119,8 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Acceptance: `state/setup.state` cleared of leftover test keys; `README.md` documents cluster/Slurm (`--foreground` + per-host `state/<host>/`); `scripts/lint.sh` and all `tests/test-*.sh` green.
   - Verify: `./scripts/lint.sh` + all 8 test suites.
   - Files: `README.md`, `docs/known-issues.md`, `tasks/todo.md`
+
+- [x] Task 20: Non-technical user guardrails (`403` vs `401`, `git`/`curl`/disk pre-flight, hidden-paste hint, CUDA driver warning, README license step)
+  - Acceptance: `verify_hf_token` returns distinct rc (`4`) when `whoami=200` and `resolve=403` so `stage_auth` tells the user to accept the gated repo terms on `Lightricks/LTX-2.5` without re-prompting; `comfy-setup.sh` checks `git`, `curl`, and free disk space (`>= 60 GiB` / `>= 75 GiB` with LoRAs) before downloading; `prompt_hf_token` prints a hidden-input hint; `verify_torch` warns when `torch.cuda.is_available()` is `False`; `README.md` documents accepting the gated HF license before Quickstart (without SSH instructions).
+  - Verify: TDD tests in `tests/test-setup-auth.sh` and `tests/test-setup-env.sh`; `./scripts/lint.sh` and all test suites green.
+  - Files: `comfy-setup.sh`, `scripts/lib.sh`, `comfy-start.sh`, `README.md`, `tests/test-setup-auth.sh`, `tests/test-setup-env.sh`, `tasks/todo.md`

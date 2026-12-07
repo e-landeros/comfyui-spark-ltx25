@@ -15,18 +15,24 @@ manifest, the single pidfile — assumes one GB10 box and one model family. If y
 broader tool, ComfyUI's own manager handles it; these scripts handle exactly the case the
 name advertises.
 
+## Before you start
+
+1. Create a [Hugging Face account](https://huggingface.co/join) if you don't have one.
+2. Open [`Lightricks/LTX-2.5`](https://huggingface.co/Lightricks/LTX-2.5) and click **Agree / Access repository** to accept the model terms (a token alone will be rejected with `403` until terms are accepted).
+3. Create a **Read** token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) and copy it.
+
 ## Quickstart
 
 ```bash
 git clone https://github.com/e-landeros/comfyui-spark-ltx25.git
 cd comfyui-spark-ltx25
-./comfy-setup.sh                  # one HF token prompt, then ~45 GB of downloads
-./comfy-start.sh                  # http://<spark-ip>:8188
+./comfy-setup.sh                  # paste HF token when prompted (input is hidden), then ~45 GB download
+./comfy-start.sh                  # prints http://<hostname>:8188 (give it ~15-20s to finish loading)
 ```
 
 Then in ComfyUI's web UI: **Workflows → Browse Templates → Video**, load **LTX-2.5 Text to
 Video**, and generate. Every model the template needs is already on disk — no node packs, no
-manual model placement.
+manual model placement. Generated videos are saved under `ComfyUI/output/`.
 
 When you're done:
 
