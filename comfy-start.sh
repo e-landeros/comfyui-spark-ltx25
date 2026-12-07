@@ -17,6 +17,7 @@ Preflight-check memory and disk, then start ComfyUI detached on \$HOST:\$PORT
 
 Options:
   --foreground   run attached to this terminal instead (Ctrl-C stops)
+  --multi-user   enable ComfyUI per-user profiles (--multi-user)
   --help         show this help and exit
 EOF
 }
@@ -75,17 +76,21 @@ display_url() {
 launch() {
     local py="$REPO_ROOT/.venv/bin/python"
     local baseline url pid rc=0
+    local -a cmd_args=("$REPO_ROOT/ComfyUI/main.py" --listen "$HOST" --port "$PORT")
+    if [[ "${MULTI_USER:-0}" = "1" ]]; then
+        cmd_args+=(--multi-user)
+    fi
     url="$(display_url)"
     baseline="$(mem_available_gib)"   # GiB; stored as MiB for stop-side deltas
     mkdir -p "$HOST_STATE_DIR"
     LC_ALL=C awk -v g="$baseline" 'BEGIN {printf "%.0f\n", g * 1024}' >"$HOST_STATE_DIR/start.baseline"
     if (( FOREGROUND )); then
         log "starting ComfyUI in the foreground (Ctrl-C stops); web UI $url"
-        exec "$py" "$REPO_ROOT/ComfyUI/main.py" --listen "$HOST" --port "$PORT"
+        exec "$py" "${cmd_args[@]}"
     fi
     rotate_log
     log "starting ComfyUI detached; web UI $url (log: state/$HOST_ID/comfy.log)"
-    nohup "$py" "$REPO_ROOT/ComfyUI/main.py" --listen "$HOST" --port "$PORT" \
+    nohup "$py" "${cmd_args[@]}" \
         >>"$HOST_STATE_DIR/comfy.log" 2>&1 &
     pid=$!
     pid_write comfy "$pid"
@@ -105,6 +110,7 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --foreground) FOREGROUND=1 ;;
+            --multi-user) MULTI_USER=1 ;;
             --help) usage; return 0 ;;
             *) err "unknown option: $1"; usage >&2; return 2 ;;
         esac
