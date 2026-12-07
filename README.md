@@ -57,11 +57,11 @@ setup re-runs are safe at any time.
 Before launching, it checks disk and **available** memory (what `free -h` calls `available`,
 i.e. after page cache). If another workload is holding RAM, it prints the top consumers by
 name with their footprints and tells you — and changes nothing. Your training run is never
-touched. The server then starts detached: logs in `state/comfy.log`, pid in `state/comfy.pid`.
+touched. The server then starts detached: logs in `state/<host>/comfy.log`, pid in `state/<host>/comfy.pid`.
 
 ```bash
 ./comfy-start.sh                  # pre-flight + detached launch on :8188
-./comfy-start.sh --foreground     # attached, Ctrl-C stops (debugging)
+./comfy-start.sh --foreground     # attached, Ctrl-C stops (use inside Slurm srun/sbatch)
 ```
 
 If the recorded pid turns out to be stale (crash, reboot), it's cleaned up with a notice and a
@@ -172,12 +172,13 @@ comfyui-spark-ltx25/
 │   └── models.env            # the manifest above (authoritative)
 ├── tests/                    # stub-based bash test suites (no framework)
 ├── spec/                     # design spec / acceptance matrix
-└── state/                    # runtime: pid, logs, baselines (git-ignored)
+└── state/                    # runtime: setup.state + per-host <host>/pid, logs, baselines (git-ignored)
 ```
 
 `ComfyUI/` and `.venv/` are created inside the repo by setup and git-ignored — the checkout is
-disposable, `state/setup.state` remembers what's done. Every path is derived from the repo
-root: clone it anywhere on the Spark and run.
+disposable, `state/setup.state` remembers what's done. Runtime files (`comfy.pid`, `comfy.log`,
+`start.baseline`) are scoped under `state/<host>/` so nodes sharing a cluster filesystem do not
+collide. Every path is derived from the repo root: clone it anywhere on the Spark and run.
 
 Configuration is env-beats-file: `PORT=9000 ./comfy-start.sh` works, as does editing
 `scripts/config.env`. Nothing is installed outside the repo except `uv` (`~/.local/bin`) if

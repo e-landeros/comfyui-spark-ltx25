@@ -82,3 +82,40 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
 
 ### Checkpoint: Complete
 - [ ] Spec Success Criteria 1–7 mapped: 1→A2/A4, 2→A5, 3→A7, 4→A8, 5→T10 review, 6→lint gate, 7→T11 secret sweep.
+
+## Phase 5: Hardening & DGX Spark Cluster Readiness (TDD)
+
+- [x] Task 13: Fix HF auth prompt capture, retry `vrc` reset, `.env` chmod 600, and curl timeouts (`comfy-setup.sh`)
+  - Acceptance: `prompt_hf_token` prints guidance/newlines to stderr (`>&2`) so `$token` is never polluted; handles EOF without silent `set -e` exit; `chmod 600 .env` even when overwriting; `stage_auth` resets `vrc=0` before retry so valid re-prompted token succeeds; `http_code` passes `--connect-timeout 10 --max-time 30`.
+  - Verify: TDD reproduction tests in `tests/test-setup-auth.sh` (including `CURLMODE=retry` and `.venv/bin/hf` stub).
+  - Files: `comfy-setup.sh`, `tests/test-setup-auth.sh`
+
+- [x] Task 14: Fix `top_mem_procs` SIGPIPE (exit 141) under `pipefail` and `STATE_DIR` override (`scripts/lib.sh`)
+  - Acceptance: `top_mem_procs` drains `ps`/`sort` without early `awk exit` so >4 KB process lists never fail with SIGPIPE 141 on Linux or Darwin; `STATE_DIR="${STATE_DIR:-$REPO_ROOT/state}"` preserves caller override; shared `pid_alive_comfy` anchored to `ComfyUI/main.py`.
+  - Verify: TDD reproduction test in `tests/test-lib.sh` (>500 lines under `set -euo pipefail` and `STATE_DIR` isolation).
+  - Files: `scripts/lib.sh`, `tests/test-lib.sh`
+
+- [x] Task 15: Fix `install_torch_and_reqs`, `verify_torch`, `stage_env`, `latest_comfyui_tag`, and `check_env` (`comfy-setup.sh`)
+  - Acceptance: installs `torch torchvision torchaudio` from `$TORCH_INDEX` (`cu130`) and passes `--extra-index-url "$TORCH_INDEX"` to `-r ComfyUI/requirements.txt`; `verify_torch` imports `torch`, `torchvision`, `torchaudio` and verifies CUDA wheel (`torch.version.cuda`); `stage_env` detects missing/broken/partial `ComfyUI/` (`ComfyUI/main.py` + `git rev-parse`) even when `stage_env=done`, warns on `COMFYUI_TAG` drift, and recovers `comfyui_tag`; `latest_comfyui_tag` surfaces network `die` cleanly; `check_env` finds `~/.local/bin/uv`, checks `ComfyUI/main.py` and `.venv/bin/hf`, and checks LoRAs when opted-in via state or flag.
+  - Verify: TDD reproduction tests in `tests/test-setup-env.sh` (with `</dev/null` on `run_setup`).
+  - Files: `comfy-setup.sh`, `tests/test-setup-env.sh`
+
+- [x] Task 16: Host-scoped runtime state for shared-filesystem DGX Spark clusters (`scripts/lib.sh`, `comfy-start.sh`, `comfy-stop.sh`)
+  - Acceptance: runtime files (`comfy.pid`, `comfy.log`, `start.baseline`) are scoped by hostname (`$STATE_DIR/$(hostname -s)/` unless `HOST_STATE_DIR` is overridden) so multiple cluster nodes sharing an NFS/Lustre repo cannot clobber each other's PIDs, baselines, or logs, or kill each other's processes.
+  - Verify: TDD reproduction tests in `tests/test-comfy-start.sh` and `tests/test-comfy-stop.sh` verifying two different hostnames isolate PIDs/baselines/logs.
+  - Files: `scripts/lib.sh`, `comfy-start.sh`, `comfy-stop.sh`, `tests/test-comfy-start.sh`, `tests/test-comfy-stop.sh`
+
+- [x] Task 17: Fix `comfy-start.sh` (`df -Pk`, locale-safe memory check, startup liveness check, `LOG_KEEP` rotation, reachable URL)
+  - Acceptance: `disk_free_gib` uses `df -Pk` (no wrapped NFS lines); `preflight` compares floats via `LC_ALL=C awk`; `launch` rotates `comfy.log` keeping `LOG_KEEP` files, verifies the spawned server stays alive past startup (exits non-zero with log tail if it dies immediately), and prints reachable host URL when `HOST=0.0.0.0`.
+  - Verify: TDD reproduction tests in `tests/test-comfy-start.sh` (wrapped `df`, immediate-crash python stub, log rotation).
+  - Files: `comfy-start.sh`, `tests/test-comfy-start.sh`
+
+- [x] Task 18: Fix `comfy-stop.sh` memory-release polling loop and wait precision
+  - Acceptance: `stop_wait_exit` uses tick-based wait instead of coarse `date +%s` `< deadline`; `report_memory` actually polls `mem_available_gib` until within 5 GiB of baseline or `--wait` expires; safe float/empty baseline handling.
+  - Verify: TDD reproduction tests in `tests/test-comfy-stop.sh` (delayed memory recovery succeeds before timeout; timeout respected).
+  - Files: `comfy-stop.sh`, `tests/test-comfy-stop.sh`
+
+- [x] Task 19: Clean local `state/setup.state`, update docs (`README.md`, `docs/known-issues.md`), and run full lint + test verification
+  - Acceptance: `state/setup.state` cleared of leftover test keys; `README.md` documents cluster/Slurm (`--foreground` + per-host `state/<host>/`); `scripts/lint.sh` and all `tests/test-*.sh` green.
+  - Verify: `./scripts/lint.sh` + all 8 test suites.
+  - Files: `README.md`, `docs/known-issues.md`, `tasks/todo.md`
