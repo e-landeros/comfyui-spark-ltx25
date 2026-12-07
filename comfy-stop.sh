@@ -14,22 +14,13 @@ usage() {
     cat <<EOF
 Usage: comfy-stop.sh [options]
 
-Stop the ComfyUI server recorded in state/comfy.pid: SIGTERM, bounded wait,
-SIGKILL fallback, then report whether memory returned to the pre-start baseline.
+Stop the ComfyUI server recorded in state/<host>/comfy.pid: SIGTERM, bounded wait,
+SIGKILL fallback, then poll and report whether memory returned to the pre-start baseline.
 
 Options:
   --wait SECONDS   override the drain timeout (default \$STOP_WAIT_S)
   --help           show this help and exit
 EOF
-}
-
-# --- pid_alive_comfy <pid>: rc 0 iff pid exists AND cmdline runs ComfyUI main.py
-#     (same liveness rule as comfy-start.sh: a recycled pid is not our server)
-pid_alive_comfy() {
-    local pid="$1" args=""
-    kill -0 "$pid" 2>/dev/null || return 1
-    args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
-    [[ "$args" == *main.py* ]]
 }
 
 # --- resolve_server_pid: live ComfyUI pid from the pidfile, or empty after
@@ -47,46 +38,58 @@ resolve_server_pid() {
 }
 
 # --- stop_wait_exit <pid> <timeout-s>: TERM, poll for exit, KILL fallback.
-#     Poll cadence 0.25s so short STOP_WAIT_S values stay meaningful.
+#     Poll cadence 0.25s using tick counts so short STOP_WAIT_S values wait accurately.
 stop_wait_exit() {
-    local pid="$1" deadline now
+    local pid="$1" wait_s="$2" ticks i=0
     kill -TERM "$pid" 2>/dev/null || return 0   # vanished between check and signal: done
-    deadline=$(( $(date +%s) + $2 ))
-    while (( $(date +%s) < deadline )); do
+    ticks=$(( wait_s * 4 ))
+    while (( i < ticks )); do
         kill -0 "$pid" 2>/dev/null || return 0
         sleep 0.25
+        i=$((i + 1))
     done
-    warn "process $pid still running after ${2}s — sending SIGKILL"
+    warn "process $pid still running after ${wait_s}s — sending SIGKILL"
     kill -KILL "$pid" 2>/dev/null || true
-    # KILL is asynchronous too: give it a bounded moment to die
-    now="$(date +%s)"
-    deadline=$(( now + 5 ))
-    while (( $(date +%s) < deadline )); do
+    # KILL is asynchronous too: give it a bounded moment (5s) to die
+    i=0
+    while (( i < 20 )); do
         kill -0 "$pid" 2>/dev/null || return 0
         sleep 0.25
+        i=$((i + 1))
     done
     return 0   # un-killable pid: report memory verdict anyway, never hang
 }
 
-# --- memory_ok <baseline-mib>: rc 0 iff available GiB >= baseline/1024 - tolerance
+# --- memory_ok <baseline-mib> <avail-gib>: rc 0 iff avail >= baseline/1024 - tolerance
 memory_ok() {
-    local base="$1" avail
-    avail="$(mem_available_gib)"
-    awk -v a="$avail" -v b="$(awk -v m="$base" 'BEGIN {printf "%.2f", m / 1024}')" \
-        -v t="$MEM_TOLERANCE_GIB" 'BEGIN {exit !(a >= b - t)}'
+    local base="$1" avail="$2"
+    LC_ALL=C awk -v a="$avail" -v m="$base" -v t="$MEM_TOLERANCE_GIB" \
+        'BEGIN {exit !(a >= (m / 1024) - t)}'
 }
 
-# --- verdict: released / still settling (+ top consumers, read-only)
+# --- verdict: poll available memory up to <wait-s>, then print released / still settling
 report_memory() {
-    local baseline avail
-    baseline="$(cat "$STATE_DIR/start.baseline" 2>/dev/null || true)"
+    local wait_s="$1" baseline avail ticks i=0 base_gib
+    baseline="$(cat "$HOST_STATE_DIR/start.baseline" 2>/dev/null || true)"
     avail="$(mem_available_gib)"
-    if [[ -z "$baseline" ]] || memory_ok "$baseline"; then
+    if [[ -z "$baseline" ]] || ! [[ "$baseline" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
         log "memory released (available ${avail} GiB)"
-    else
-        warn "memory still settling (available ${avail} GiB; baseline was $(( baseline / 1024 )) GiB). Top consumers:"
-        top_mem_procs 5 | sed 's/^/  /'
+        return 0
     fi
+    ticks=$(( wait_s * 2 ))
+    while true; do
+        if memory_ok "$baseline" "$avail"; then
+            log "memory released (available ${avail} GiB)"
+            return 0
+        fi
+        (( i < ticks )) || break
+        sleep 0.5
+        i=$((i + 1))
+        avail="$(mem_available_gib)"
+    done
+    base_gib="$(LC_ALL=C awk -v m="$baseline" 'BEGIN {printf "%.1f", m / 1024}')"
+    warn "memory still settling (available ${avail} GiB; baseline was ${base_gib} GiB). Top consumers:"
+    top_mem_procs 5 | sed 's/^/  /'
 }
 
 main() {
@@ -119,7 +122,7 @@ main() {
     stop_wait_exit "$pid" "$wait_s"
     pid_clear comfy   # our pid, our record: gone either way once stop ran
 
-    report_memory
+    report_memory "$wait_s"
 }
 
 main "$@"

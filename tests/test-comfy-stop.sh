@@ -24,6 +24,7 @@ REPO="$PWD"
 # path). Same env-knob philosophy as the start suite: no product hooks for tests.
 RELEASED_BASELINE=1     # MiB; any host has >= 1 GiB... MiB even: always recovered
 HELD_BASELINE=9999999   # MiB; ~10 TB: unreachable -> timeout path
+HOST_STUB="testhost"
 
 make_repo() {  # make_repo <dest> : tracked files + stub bin + pid/ps registry
   local R="$1"
@@ -51,7 +52,10 @@ if [[ -n "$want_pid" && "${PSSTUB:-on}" = on ]]; then
   printf '%s\n' "${entry#*	}"
   exit 0
 fi
-exec /bin/ps "$@"
+if ! /bin/ps "$@" 2>/dev/null; then
+  printf '  RSS   PID COMMAND\n'
+  printf '1048576 1001 python3\n524288 1002 ray\n262144 1003 jupyter\n131072 1004 bash\n65536 1005 sshd\n'
+fi
 EOF
   chmod +x "$R/bin/ps"
 }
@@ -62,18 +66,19 @@ reg_dead() { local reg="$1" pid="$2"; printf '%s\t\n' "$pid" >>"$reg"; }
 
 run_stop() {  # run_stop <repo> [args...] — stdout+stderr captured
   local R="$1"; shift
-  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" HOME="$R/home" \
+  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" HOME="$R/home" HOST_ID="${HOST_ID:-$HOST_STUB}" \
     bash "$R/comfy-stop.sh" "$@" </dev/null 2>&1)
 }
 run_stop_rc() {
   local R="$1"; shift
-  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" HOME="$R/home" \
+  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" HOME="$R/home" HOST_ID="${HOST_ID:-$HOST_STUB}" \
     bash "$R/comfy-stop.sh" "$@" </dev/null >/dev/null 2>&1); echo $?
 }
 
 seed_server() {  # seed_server <repo> <pid> [args] : pidfile + psreg entry
   local R="$1" pid="$2"; shift 2
-  printf '%s\n' "$pid" >"$R/state/comfy.pid"
+  mkdir -p "$R/state/$HOST_STUB"
+  printf '%s\n' "$pid" >"$R/state/$HOST_STUB/comfy.pid"
   reg_add "$R/psreg" "$pid" "${*:-$R/ComfyUI/main.py --listen 0.0.0.0 --port 8188}"
 }
 
@@ -86,11 +91,12 @@ rm -rf "$d"
 
 # ---------------------------------------------------------------- 2. A9b: pidfile pid dead -> not running, exit 0, pidfile cleared
 d="$(mktemp -d)"; make_repo "$d"
-echo 999999 >"$d/state/comfy.pid"
+mkdir -p "$d/state/$HOST_STUB"
+echo 999999 >"$d/state/$HOST_STUB/comfy.pid"
 : >"$d/psreg"
 out="$(PSREG="$d/psreg" run_stop "$d")"; rc=$?
 if [[ $rc = 0 && "$out" == *"not running"* ]]; then ok "A9: dead-pid pidfile -> not running rc0"; else bad "A9 dead-pid (rc=$rc out='$out')"; fi
-if [[ ! -s "$d/state/comfy.pid" ]]; then ok "stale pidfile cleared on stop"; else bad "stale pidfile kept"; fi
+if [[ ! -s "$d/state/$HOST_STUB/comfy.pid" ]]; then ok "stale pidfile cleared on stop"; else bad "stale pidfile kept"; fi
 rm -rf "$d"
 
 # ---------------------------------------------------------------- 3. graceful stop: SIGTERM to recorded pid only, waits for exit
@@ -107,7 +113,7 @@ else
   ok "recorded server terminated"
 fi
 wait "$srvpid" 2>/dev/null
-if [[ ! -s "$d/state/comfy.pid" ]]; then ok "pidfile cleared after stop"; else bad "pidfile kept after stop"; fi
+if [[ ! -s "$d/state/$HOST_STUB/comfy.pid" ]]; then ok "pidfile cleared after stop"; else bad "pidfile kept after stop"; fi
 rm -rf "$d"
 
 # ---------------------------------------------------------------- 4. never signals foreign pids
@@ -150,7 +156,7 @@ rm -rf "$d"
 d="$(mktemp -d)"; make_repo "$d"
 sleep 30 & srvpid=$!
 seed_server "$d" "$srvpid"
-printf '%s\n' "$RELEASED_BASELINE" >"$d/state/start.baseline"
+printf '%s\n' "$RELEASED_BASELINE" >"$d/state/$HOST_STUB/start.baseline"
 out="$(PSREG="$d/psreg" STOP_WAIT_S=10 run_stop "$d")"; rc=$?
 if [[ $rc = 0 ]]; then ok "A8 happy stop rc0"; else bad "A8 rc ($rc)"; fi
 if [[ "$out" == *"memory released"* && "$out" == *"GiB)"* ]]; then
@@ -165,12 +171,68 @@ rm -rf "$d"
 d="$(mktemp -d)"; make_repo "$d"
 sleep 30 & srvpid=$!
 seed_server "$d" "$srvpid"
-printf '%s\n' "$HELD_BASELINE" >"$d/state/start.baseline"
+printf '%s\n' "$HELD_BASELINE" >"$d/state/$HOST_STUB/start.baseline"
 out="$(PSREG="$d/psreg" STOP_WAIT_S=1 run_stop "$d")"; rc=$?
 if [[ $rc = 0 ]]; then ok "A8 timeout path still rc0 (warn-only)"; else bad "A8 timeout rc ($rc)"; fi
 if [[ "$out" == *"still settling"* ]]; then ok "A8: still-settling verdict printed"; else bad "A8 no still-settling ('$out')"; fi
 if echo "$out" | grep -q "MB"; then ok "A8: top consumers table on timeout"; else bad "A8 no consumers table"; fi
 wait "$srvpid" 2>/dev/null
+rm -rf "$d"
+
+# ---------------------------------------------------------------- 7b. A8 delayed release: polls until memory returns within --wait
+d="$(mktemp -d)"; make_repo "$d"
+sleep 30 & srvpid=$!
+seed_server "$d" "$srvpid"
+printf '20480\n' >"$d/state/$HOST_STUB/start.baseline"   # 20 GiB baseline -> 15 GiB target
+cat >"$d/bin/uname" <<'EOF'
+#!/usr/bin/env bash
+echo Darwin
+EOF
+cat >"$d/bin/sysctl" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *pagesize*) echo 16384 ;;
+  *page_free_count*) echo 100 ;;
+esac
+EOF
+cat >"$d/bin/vm_stat" <<'EOF'
+#!/usr/bin/env bash
+c=0
+[[ -f "${VCOUNT:?}" ]] && c="$(cat "$VCOUNT")"
+c=$((c+1)); printf '%s\n' "$c" >"$VCOUNT"
+if (( c <= 2 )); then
+  echo "Pages inactive: 100."
+  echo "Pages speculative: 0."
+  echo "Pages purgeable: 0."
+else
+  echo "Pages inactive: 2000000."
+  echo "Pages speculative: 0."
+  echo "Pages purgeable: 0."
+fi
+EOF
+chmod +x "$d/bin/uname" "$d/bin/sysctl" "$d/bin/vm_stat"
+out="$(VCOUNT="$d/vcount" PSREG="$d/psreg" STOP_WAIT_S=3 run_stop "$d")"; rc=$?
+if [[ $rc = 0 && "$out" == *"memory released"* ]]; then
+  ok "A8 delayed release: polls until memory returns"
+else
+  bad "A8 delayed release did not poll (rc=$rc out='$out')"
+fi
+wait "$srvpid" 2>/dev/null
+rm -rf "$d"
+
+# ---------------------------------------------------------------- 7c. cluster host isolation: stop on spark-02 ignores spark-01
+d="$(mktemp -d)"; make_repo "$d"
+sleep 30 & p1=$!
+mkdir -p "$d/state/spark-01"
+printf '%s\n' "$p1" >"$d/state/spark-01/comfy.pid"
+reg_add "$d/psreg" "$p1" "$d/ComfyUI/main.py --listen 0.0.0.0 --port 8188"
+out="$(HOST_ID=spark-02 PSREG="$d/psreg" run_stop "$d")"; rc=$?
+if [[ $rc = 0 && "$out" == *"not running"* ]] && kill -0 "$p1" 2>/dev/null && [[ -f "$d/state/spark-01/comfy.pid" ]]; then
+  ok "cluster host isolation: spark-02 stop ignores spark-01"
+else
+  bad "cluster host isolation failed (rc=$rc out='$out')"
+fi
+kill "$p1" 2>/dev/null; wait "$p1" 2>/dev/null
 rm -rf "$d"
 
 # ---------------------------------------------------------------- 8. no baseline file: stop still works, no crash, sane verdict
@@ -186,7 +248,7 @@ rm -rf "$d"
 d="$(mktemp -d)"; make_repo "$d"
 sleep 30 & srvpid=$!
 seed_server "$d" "$srvpid"
-printf '%s\n' "$HELD_BASELINE" >"$d/state/start.baseline"
+printf '%s\n' "$HELD_BASELINE" >"$d/state/$HOST_STUB/start.baseline"
 t0=$SECONDS
 PSREG="$d/psreg" run_stop "$d" --wait 1 >/dev/null 2>&1
 dt=$((SECONDS - t0))

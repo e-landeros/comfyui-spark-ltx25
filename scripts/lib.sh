@@ -8,7 +8,9 @@ set -euo pipefail
 # --- repo anchor: every path derives from the repo root, wherever it's cloned
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$LIB_DIR/.." && pwd)"
-STATE_DIR="$REPO_ROOT/state"
+STATE_DIR="${STATE_DIR:-$REPO_ROOT/state}"
+HOST_ID="${HOST_ID:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo local)}"
+HOST_STATE_DIR="${HOST_STATE_DIR:-$STATE_DIR/$HOST_ID}"
 
 # --- user-facing output: log (info) / warn / err (stderr) / die (exit 1)
 log()  { printf '\033[1;32m[comfy]\033[0m %s\n' "$*"; }
@@ -51,7 +53,7 @@ require_linux() {
 #     still get a number.
 mem_available_gib() {
     if [[ -r /proc/meminfo ]]; then
-        awk '/^MemAvailable:/ {printf "%.1f", $2 / 1048576; exit}' /proc/meminfo
+        LC_ALL=C awk '/^MemAvailable:/ {printf "%.1f", $2 / 1048576; exit}' /proc/meminfo
     else
         local pagesize free inactive spec purge
         pagesize=$(sysctl -n vm.pagesize 2>/dev/null || sysctl -n hw.pagesize 2>/dev/null || echo 16384)
@@ -59,7 +61,7 @@ mem_available_gib() {
         inactive=$(vm_stat | awk '/Pages inactive:/ {gsub("\\.","",$3); print $3}')
         spec=$(vm_stat | awk '/Pages speculative:/ {gsub("\\.","",$3); print $3}')
         purge=$(vm_stat | awk '/Pages purgeable:/ {gsub("\\.","",$3); print $3}')
-        awk -v ps="$pagesize" -v f="${free:-0}" -v i="${inactive:-0}" \
+        LC_ALL=C awk -v ps="$pagesize" -v f="${free:-0}" -v i="${inactive:-0}" \
             -v s="${spec:-0}" -v p="${purge:-0}" \
             'BEGIN {printf "%.1f", (f+i+s+p)*ps/1073741824}'
     fi
@@ -67,23 +69,22 @@ mem_available_gib() {
 
 # --- top_mem_procs N: the N resident-memory heaviest processes as
 #     "RSS_MB  PID  COMMAND", heaviest first. Read-only; never signals.
+#     Never exit awk early: under set -o pipefail, early close triggers SIGPIPE (141) on ps/sort.
 top_mem_procs() {
     local n="${1:-5}"
     if uname -s | grep -q Linux; then
         ps -eo rss:12,pid:8,comm:32 --sort=-rss | awk -v n="$n" \
-            'NR>1 && NF {printf "%6.0f MB  %7s  %s\n", $1/1024, $2, $3; if (++c>=n) exit}'
+            'NR>1 && NF && c<n {rss=$1; pid=$2; $1=""; $2=""; sub(/^[[:space:]]+/, ""); printf "%6.0f MB  %7s  %s\n", rss/1024, pid, $0; c++}'
     else
-        # darwin: ps lacks --sort; awk emits all rows sorted later by sort. No
-        # `head` tail: under set -o pipefail the early-close SIGPIPE (141) would
-        # kill callers; awk's n-row cap makes head redundant anyway.
-        ps -eo rss,pid,comm | awk -v n="$n" \
-            'NR>1 && NF {printf "%6.0f MB  %7s  %s\n", $1/1024, $2, $3}' \
-            | sort -rn | awk -v n="$n" '$NF!="" {print; if (++c>=n) exit}'
+        # darwin: ps lacks --sort; awk emits all rows sorted later by sort.
+        ps -eo rss,pid,comm | awk \
+            'NR>1 && NF {rss=$1; pid=$2; $1=""; $2=""; sub(/^[[:space:]]+/, ""); printf "%6.0f MB  %7s  %s\n", rss/1024, pid, $0}' \
+            | sort -rn | awk -v n="$n" '$NF!="" && c<n {print; c++}'
     fi
 }
 
-# --- pidfile helpers: read/check/write/clear around STATE_DIR/<name>.pid
-pid_file() { printf '%s/%s.pid' "$STATE_DIR" "$1"; }
+# --- pidfile helpers: read/check/write/clear around HOST_STATE_DIR/<name>.pid
+pid_file() { printf '%s/%s.pid' "$HOST_STATE_DIR" "$1"; }
 
 pid_read() {  # pid_read <name> -> prints pid, empty if absent/unreadable
     local f; f="$(pid_file "$1")"
@@ -95,8 +96,16 @@ pid_check() {  # pid_check <name> -> rc 0 iff recorded pid is alive
     [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
+# --- pid_alive_comfy <pid>: rc 0 iff pid exists AND cmdline runs ComfyUI/main.py
+pid_alive_comfy() {
+    local pid="$1" args=""
+    kill -0 "$pid" 2>/dev/null || return 1
+    args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+    [[ "$args" == *ComfyUI/main.py* ]]
+}
+
 pid_write() {  # pid_write <name> <pid>
-    mkdir -p "$STATE_DIR"
+    mkdir -p "$HOST_STATE_DIR"
     printf '%s\n' "$2" >"$(pid_file "$1")"
 }
 
@@ -112,7 +121,7 @@ state_file() { printf '%s/setup.state' "$STATE_DIR"; }
 state_get() {  # state_get <key> -> value or empty
     local f; f="$(state_file)"
     [[ -f "$f" ]] || return 0
-    grep -E "^$1=" "$f" | tail -1 | cut -d= -f2-
+    (grep -E "^$1=" "$f" || true) | tail -1 | cut -d= -f2-
 }
 
 state_set() {  # state_set <key> <value>

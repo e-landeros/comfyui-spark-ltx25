@@ -90,18 +90,46 @@ else
   bad "require_linux passes on dev host"
 fi
 
-# 14. pidfile round-trip: point STATE_DIR at a sandbox so no repo state is touched
+# 14. pidfile round-trip: point STATE_DIR/HOST_STATE_DIR at a sandbox so no repo state is touched
 sd="$(mktemp -d)"
-out="$(STATE_DIR="$sd" bash -c 'source "$PWD/scripts/lib.sh"; pid_write t $$; pid_read t' 2>/dev/null)"
-if [[ -n "$out" && "$out" != 4242 ]]; then ok "pid write/read round-trip ($out)"; else bad "pid write/read round-trip (got '$out')"; fi
-if STATE_DIR="$sd" bash -c 'source "$PWD/scripts/lib.sh"; pid_write t $$; pid_check t' >/dev/null 2>&1; then
+out="$(STATE_DIR="$sd" HOST_STATE_DIR="$sd" bash -c 'source "$PWD/scripts/lib.sh"; pid_write t $$; pid_read t' 2>/dev/null)"
+if [[ -n "$out" && "$out" != 4242 && -f "$sd/t.pid" ]]; then ok "pid write/read round-trip in STATE_DIR ($out)"; else bad "pid write/read round-trip in STATE_DIR (got '$out')"; fi
+if STATE_DIR="$sd" HOST_STATE_DIR="$sd" bash -c 'source "$PWD/scripts/lib.sh"; pid_write t $$; pid_check t' >/dev/null 2>&1; then
   ok "pid_check true for live pidfile"
 else
   bad "pid_check true for live pidfile"
 fi
-STATE_DIR="$sd" bash -c 'source "$PWD/scripts/lib.sh"; pid_clear t' >/dev/null 2>&1
+STATE_DIR="$sd" HOST_STATE_DIR="$sd" bash -c 'source "$PWD/scripts/lib.sh"; pid_clear t' >/dev/null 2>&1
 if [[ ! -f "$sd/t.pid" ]]; then ok "pid_clear removes file"; else bad "pid_clear removes file"; fi
+if STATE_DIR="$sd" bash -euo pipefail -c 'source "$PWD/scripts/lib.sh"; state_set a 1; v="$(state_get missing)"; [[ -z "$v" ]]' 2>/dev/null; then
+  ok "state_get missing key on existing setup.state returns 0 under pipefail"
+else
+  bad "state_get missing key failed under pipefail"
+fi
 rm -rf "$sd"
+
+# 14b. top_mem_procs SIGPIPE regression (Linux and Darwin with >4KB ps output under pipefail)
+sb="$(mktemp -d)"
+cat >"$sb/uname" <<'EOF'
+#!/usr/bin/env bash
+echo Linux
+EOF
+cat >"$sb/ps" <<'EOF'
+#!/usr/bin/env bash
+echo "         RSS      PID COMMAND"
+for i in $(seq 1 600); do
+  printf '%12d %8d %s\n' "$((100000 - i * 10))" "$i" "python3_worker_$i"
+done
+EOF
+chmod +x "$sb/uname" "$sb/ps"
+out="$(PATH="$sb:$PATH" bash -euo pipefail -c 'source "$PWD/scripts/lib.sh"; top_mem_procs 5 | sed "s/^/  /"' 2>/dev/null)"; rc=$?
+nlines="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+if [[ $rc = 0 && "$nlines" = 5 ]]; then
+  ok "top_mem_procs Linux large ps output: no SIGPIPE under pipefail (rc=0, 5 lines)"
+else
+  bad "top_mem_procs Linux SIGPIPE under pipefail (rc=$rc lines=$nlines)"
+fi
+rm -rf "$sb"
 
 # ---------------------------------------------------------------- entrypoint skeletons
 for s in comfy-setup.sh comfy-start.sh comfy-stop.sh; do
