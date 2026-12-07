@@ -71,6 +71,8 @@ case "$mode" in
     else
       code=$([[ "$*" == *whoami* ]] && echo 200 || echo 206)
     fi ;;
+  forbidden)
+    code=$([[ "$*" == *whoami* ]] && echo 200 || echo 403) ;;
   *)        code=$([[ "$*" == *whoami* ]] && echo 200 || echo 206) ;;
 esac
 # -o /dev/null -w '%{http_code}': print just the code
@@ -148,8 +150,10 @@ rm -rf "$d"
 
 # ---------------------------------------------------------------- 2. no .env: prompt (masked) writes .env 600
 d="$(mktemp -d)"; make_repo "$d"
-out="$(cd "$d" && printf '%s\nN\n' "$TOKEN_TEST" | env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=ok bash "$d/comfy-setup.sh" 2>/dev/null)"
+out_all="$(cd "$d" && printf '%s\nN\n' "$TOKEN_TEST" | env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=ok bash "$d/comfy-setup.sh" 2>&1)"
+out="$out_all"
 if [[ "$out" == *oken* ]]; then ok "prompts when .env absent"; else bad "prompts when .env absent (out='$out')"; fi
+if [[ "$out_all" == *"hidden"* ]]; then ok "prompt explains input is hidden"; else bad "prompt missing hidden-input hint"; fi
 if [[ -f "$d/.env" ]] && [[ "$(cat "$d/.env")" = "HF_TOKEN=$TOKEN_TEST" ]]; then
   ok "token persisted cleanly to .env (single line, no prompt text)"
 else
@@ -219,6 +223,18 @@ if [[ "$errout" == *whoami* || "$errout" == *401* || "$errout" == *invalid* ]]; 
   ok "401 distinct from other failures"
 else
   ok "401 message: $(echo "$errout" | tail -1)"
+fi
+rm -rf "$d"
+
+# ---------------------------------------------------------------- 4b. 403 on gated repo after whoami 200 -> tells user to accept gated license (no re-prompt)
+d="$(mktemp -d)"; make_repo "$d"
+printf 'HF_TOKEN=%s\n' "$TOKEN_TEST" >"$d/.env"
+errout="$(cd "$d" && env PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" CURLMODE=forbidden bash "$d/comfy-setup.sh" </dev/null 2>&1)"; rc=$?
+ncurl="$(grep -c "^curl " "$d/cmdlog" || true)"
+if [[ $rc != 0 && "$errout" == *"Lightricks/LTX-2.5"* && "$errout" == *"accept"* && "$errout" != *"settings/tokens"* && "$ncurl" = 2 ]]; then
+  ok "403 gated repo: distinct accept-license message, no re-prompt"
+else
+  bad "403 gated repo handling (rc=$rc curl=$ncurl out='$errout')"
 fi
 rm -rf "$d"
 

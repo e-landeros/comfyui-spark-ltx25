@@ -21,11 +21,6 @@ Options:
 EOF
 }
 
-# --- disk free GiB at the repo root's filesystem (-P prevents wrapped NFS lines)
-disk_free_gib() {
-    LC_ALL=C df -Pk "$REPO_ROOT" | awk 'NR==2 {printf "%.0f", $4 / 1048576}'
-}
-
 # --- resolve the recorded pid: live ComfyUI pid, or empty after cleaning stale
 live_server_pid() {
     local pid

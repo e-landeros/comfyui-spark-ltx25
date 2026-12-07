@@ -285,6 +285,75 @@ else
 fi
 rm -rf "$d"
 
+# missing git/curl preflight dies with clear message
+d="$(mktemp -d)"; make_repo "$d"
+rm -f "$d/bin/curl"
+mkdir -p "$d/nocurl"
+for b in /usr/bin/*; do
+  bn="$(basename "$b")"
+  [[ "$bn" = curl ]] && continue
+  ln -s "$b" "$d/nocurl/$bn"
+done
+errout="$(cd "$d" && PATH="$d/bin:$d/nocurl:/bin" bash "$d/comfy-setup.sh" </dev/null 2>&1)"; rc=$?
+if [[ $rc != 0 && "$errout" == *"curl is required"* ]]; then
+  ok "missing curl caught in preflight"
+else
+  bad "missing curl preflight (rc=$rc out='$errout')"
+fi
+rm -rf "$d"
+
+# low disk space before downloads -> aborts cleanly before hf download; cached re-run still allowed
+d="$(mktemp -d)"; make_repo "$d"
+cat >"$d/bin/df" <<'EOF'
+#!/usr/bin/env bash
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/nvme0n1 100000000 80000000 20971520 80%% /\n'
+EOF
+chmod +x "$d/bin/df"
+errout="$(cd "$d" && PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" bash "$d/comfy-setup.sh" </dev/null 2>&1)"; rc=$?
+nhf="$(grep -c "^hf download" "$d/cmdlog" || true)"
+if [[ $rc != 0 && "$nhf" = 0 && "$errout" == *"free disk"* ]]; then
+  ok "low disk space aborts before starting 45GB downloads"
+else
+  bad "low disk preflight failed (rc=$rc hf=$nhf out='$errout')"
+fi
+rm -rf "$d"
+
+# cached install with low remaining disk still passes setup (no false failure on re-run)
+d="$(mktemp -d)"; make_repo "$d"
+run_setup "$d" >/dev/null 2>&1
+cat >"$d/bin/df" <<'EOF'
+#!/usr/bin/env bash
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/nvme0n1 100000000 80000000 20971520 80%% /\n'
+EOF
+chmod +x "$d/bin/df"
+rc_cached="$(run_setup_rc "$d")"
+if [[ "$rc_cached" = 0 ]]; then
+  ok "low remaining disk does not block already-downloaded cached re-run"
+else
+  bad "cached re-run blocked by disk check (rc=$rc_cached)"
+fi
+rm -rf "$d"
+
+# torch.cuda.is_available() == False emits warn without failing setup
+d="$(mktemp -d)"; make_repo "$d"
+run_setup "$d" >/dev/null 2>&1
+cat >"$d/.venv/bin/python" <<'EOF'
+#!/usr/bin/env bash
+echo "py $*" >>"${CMDLOG:-/dev/null}"
+echo "CUDA_OK=False"
+exit 0
+EOF
+chmod +x "$d/.venv/bin/python"
+out_cuda="$(cd "$d" && PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" bash "$d/comfy-setup.sh" </dev/null 2>&1)"; rc=$?
+if [[ $rc = 0 && "$out_cuda" == *"torch.cuda.is_available() is False"* ]]; then
+  ok "verify_torch warns when torch.cuda.is_available() is False"
+else
+  bad "verify_torch live CUDA warning missing (rc=$rc out='$out_cuda')"
+fi
+rm -rf "$d"
+
 # ---------------------------------------------------------------- repo invariants
 if bash -n "$REPO/comfy-setup.sh" && shellcheck -x "$REPO/comfy-setup.sh" >/dev/null 2>&1; then
   ok "comfy-setup.sh lint-clean"; else bad "comfy-setup.sh lint-clean"; fi

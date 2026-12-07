@@ -68,9 +68,12 @@ install_torch_and_reqs() {
 
 # --- verify the venv imports torch/torchvision/torchaudio with CUDA support
 verify_torch() {
-    local py="$REPO_ROOT/.venv/bin/python"
+    local py="$REPO_ROOT/.venv/bin/python" out
     [[ -x "$py" ]] || return 1
-    "$py" -c 'import torch, torchvision, torchaudio; assert torch.version.cuda, "CPU-only torch"; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())' >/dev/null 2>&1
+    out="$("$py" -c 'import torch, torchvision, torchaudio; assert torch.version.cuda, "CPU-only torch"; print("CUDA_OK=" + str(torch.cuda.is_available()))' 2>/dev/null)" || return 1
+    if [[ "$out" == *"CUDA_OK=False"* ]]; then
+        warn "CUDA wheel installed, but torch.cuda.is_available() is False (check NVIDIA driver >= 580 or GPU access)"
+    fi
 }
 
 # --- true iff ComfyUI checkout has a valid git work tree and entrypoints
@@ -168,7 +171,9 @@ http_code() {  # http_code <url> [extra curl args...]
 
 # --- HF token verification: whoami-v2 (token valid?) + ranged HEAD on the gated
 #     LTX-2.5 repo (token must READ the files stage models will download).
-#     rc 0 = verified; 2 = bad token (401/403); 3 = network/server trouble.
+#     rc 0 = verified; 2 = bad token (401/403 on whoami or 401 on repo);
+#     rc 4 = valid token but gated repo terms not accepted (403 on repo);
+#     rc 3 = network/server trouble.
 verify_hf_token() {
     local token="$1" code
     code="$(http_code https://huggingface.co/api/whoami-v2 -H "Authorization: Bearer $token")" || return 3
@@ -182,7 +187,8 @@ verify_hf_token() {
         -H "Authorization: Bearer $token" -H "Range: bytes=0-99" --head)" || return 3
     case "$code" in
         200 | 206 | 302) return 0 ;;  # 302 = CDN redirect w/o -L; 206 = ranged ok: both prove read access
-        401 | 403) return 2 ;;
+        401) return 2 ;;
+        403) return 4 ;;
         *) return 3 ;;
     esac
 }
@@ -192,7 +198,7 @@ verify_hf_token() {
 #     Note: .env is sourced as shell, so values must be shell-safe.
 prompt_hf_token() {
     local token=""
-    printf 'Create a token at https://huggingface.co/settings/tokens (read access).\n' >&2
+    printf 'Create a read token at https://huggingface.co/settings/tokens (input is hidden — paste token and press Enter).\n' >&2
     read -r -s -p "HF token: " token || true
     printf '\n' >&2
     token="${token%$'\r'}"
@@ -203,7 +209,7 @@ prompt_hf_token() {
 }
 
 # --- load-or-prompt, verify; ONE re-prompt when a stored token gets 401;
-#     distinct errors for bad-credentials vs network. Exports HF_TOKEN.
+#     distinct errors for bad-credentials vs gated-license vs network. Exports HF_TOKEN.
 stage_auth() {
     local token="" source="stored"
     if [[ -n "${HF_TOKEN:-}" ]]; then
@@ -234,6 +240,8 @@ stage_auth() {
         log "stage auth: ok"
     elif [[ $vrc = 2 ]]; then
         die "token rejected by huggingface.co (401). Create a working token at https://huggingface.co/settings/tokens, then re-run."
+    elif [[ $vrc = 4 ]]; then
+        die "token is valid, but Lightricks/LTX-2.5 denied access (403). Visit https://huggingface.co/Lightricks/LTX-2.5, accept the gated repo terms, and re-run (token saved in .env)."
     else
         die "cannot reach huggingface.co -- check network/DNS and re-run (token NOT modified; verification only)"
     fi
@@ -450,6 +458,27 @@ check_env() {
     log "check: env ok"
 }
 
+# --- preflight_setup: require git/curl and verify free disk before downloading
+preflight_setup() {
+    command -v git >/dev/null 2>&1 || die "git is required — install git (e.g. sudo apt install git) and re-run"
+    command -v curl >/dev/null 2>&1 || die "curl is required — install curl (e.g. sudo apt install curl) and re-run"
+
+    local need_dl=0 min_gib=60 free_gib
+    if models_need_download; then
+        need_dl=1
+    fi
+    if [[ "$WITH_LORAS" = 1 ]] && loras_need_download; then
+        need_dl=1
+        min_gib=75
+    fi
+    if (( need_dl )); then
+        free_gib="$(disk_free_gib)"
+        if (( free_gib < min_gib )); then
+            die "not enough free disk space: ${free_gib} GiB available, need at least ${min_gib} GiB before downloading"
+        fi
+    fi
+}
+
 main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -469,6 +498,7 @@ main() {
         return $?
     fi
 
+    preflight_setup
     stage_env
     stage_auth
     stage_models

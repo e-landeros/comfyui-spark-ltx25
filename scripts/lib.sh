@@ -47,6 +47,11 @@ require_linux() {
     esac
 }
 
+# --- disk_free_gib: free GiB on REPO_ROOT's filesystem (-P prevents wrapped NFS lines)
+disk_free_gib() {
+    LC_ALL=C df -Pk "$REPO_ROOT" | awk 'NR==2 {printf "%.0f", $4 / 1048576}'
+}
+
 # --- mem_available_gib: print the MemAvailable column of /proc/meminfo in GiB
 #     (the value `free -h` shows as 'available'); on darwin fall back to
 #     free+inactive+speculative+purgeable pages so dev-machine smoke tests
