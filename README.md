@@ -169,7 +169,19 @@ mkdir -p ComfyUI/user/<user-dir>/workflows
 cp -r ComfyUI/custom_nodes/*/example_workflows/2.5 ComfyUI/user/<user-dir>/workflows/ltx-2.5
 ```
 
-Refresh the browser and open them from **Workflows → `ltx-2.5/`**. *(Note: the example graphs default to `ltx-2.5-22b-distilled-transformer-bf16.safetensors` by name — switch the transformer dropdown to the installed `int8-convrot` file, and use `LTX_WITH_LORAS=1 ./comfy-setup.sh` or ComfyUI's **Download all** for any IC-LoRAs a graph uses.)*
+Refresh the browser and open them from **Workflows → `ltx-2.5/`**. *(Note: the example graphs default to `ltx-2.5-22b-distilled-transformer-bf16.safetensors` by name — switch the transformer dropdown to the installed `int8-convrot` file.)*
+
+### 3. Optional: download the LTX-2.3 & workflow LoRAs
+
+Some of the 18 graphs reference LTX-2.3 IC-LoRAs (and expect `ltx-2.5-22b-ic-lora-sdr-to-hdr-scene-emb.safetensors` inside `ComfyUI/models/embeddings/`). Run `./comfy-loras.sh` to download all missing workflow LoRAs/embeddings into the right directories (or `--23-only` if you already ran `--with-loras`):
+
+```bash
+./comfy-loras.sh                  # all 2.5 + 2.3 workflow LoRAs & embeddings
+./comfy-loras.sh --23-only        # only the LTX-2.3 IC-LoRAs (+ copies scene-emb to embeddings/)
+./comfy-loras.sh --check          # verify without downloading
+```
+
+*(Three of the LTX-2.3 repos — `In-Outpainting`, `Deblur`, and `Ingredients` — are gated on Hugging Face; if `./comfy-loras.sh` reports `403`, open the printed URL, accept the terms, and re-run.)*
 
 ## Memory on 128 GB unified
 
