@@ -37,7 +37,7 @@ case " $* " in
     # Support git -C <dir> checkout ...
     if [[ "$1" = "-C" ]]; then
       dir="$2"
-      : >"$dir/main.py"; : >"$dir/requirements.txt"
+      : >"$dir/main.py"; : >"$dir/requirements.txt"; : >"$dir/manager_requirements.txt"
       printf '%s\n' "${*: -1}" >"$dir/.tag"
     fi
     exit 0 ;;
@@ -150,6 +150,11 @@ if tr -s ' ' <"$d/cmdlog" | grep -q "uv pip install .*requirements.txt.*--extra-
   ok "requirements.txt passes --extra-index-url cu130"
 else
   bad "requirements.txt passes --extra-index-url cu130 ($(grep 'requirements.txt' "$d/cmdlog" | head -1))"
+fi
+if tr -s ' ' <"$d/cmdlog" | grep -q "uv pip install .*manager_requirements.txt.*--extra-index-url https://download.pytorch.org/whl/cu130"; then
+  ok "manager_requirements.txt passes --extra-index-url cu130"
+else
+  bad "manager_requirements.txt passes --extra-index-url cu130 ($(grep 'manager_requirements.txt' "$d/cmdlog" | head -1))"
 fi
 tord=$(grep -n "torch" "$d/cmdlog" | head -1 | cut -d: -f1)
 rord=$(grep -n "requirements" "$d/cmdlog" | head -1 | cut -d: -f1)

@@ -64,6 +64,10 @@ install_torch_and_reqs() {
     uv pip install --python "$py" torch torchvision torchaudio --index-url "$TORCH_INDEX"
     log "installing ComfyUI requirements"
     uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/requirements.txt" --extra-index-url "$TORCH_INDEX"
+    if [[ -f "$REPO_ROOT/ComfyUI/manager_requirements.txt" ]]; then
+        log "installing ComfyUI Manager requirements"
+        uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/manager_requirements.txt" --extra-index-url "$TORCH_INDEX"
+    fi
 }
 
 # --- verify the venv imports torch/torchvision/torchaudio with CUDA support
