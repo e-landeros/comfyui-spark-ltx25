@@ -137,6 +137,40 @@ full set).
 Skipped one and want it later? `LTX_WITH_LORAS=1 ./comfy-setup.sh` again — it downloads only
 what's missing.
 
+## ComfyUI-LTXVideo nodes & example workflows
+
+The core templates work out of the box, but Lightricks' [`ComfyUI-LTXVideo`](https://github.com/Lightricks/ComfyUI-LTXVideo) pack adds 18 LTX-2.5 workflows (T2V/I2V, A2V, T2A, IC-LoRA control/inpaint/outpaint/motion-track, TiledFusion 4K/8K, and 5 HDR workflows) along with the custom nodes they require.
+
+### 1. Install the node pack via Manager (once for all users)
+
+`ENABLE_MANAGER=1` is on by default in [`scripts/config.env`](scripts/config.env) and `comfy-setup.sh` installs `ComfyUI/manager_requirements.txt`. Because `HOST=0.0.0.0` binds a non-loopback address, Manager blocks flagged Registry packs until whitelisted:
+
+```bash
+echo "comfyui-ltxvideo" >> ComfyUI/user/__manager/nodepack-whitelist.list
+```
+
+Then in ComfyUI's web UI:
+
+1. Click the **ComfyUI logo (top-left) → Manage Extensions**.
+2. Search for **`ComfyUI-LTXVideo`** (by Lightricks) and click **Install**.
+3. Restart ComfyUI cleanly from the terminal so the pidfile stays in sync:
+   ```bash
+   ./comfy-stop.sh && ./comfy-start.sh
+   ```
+
+Custom nodes and models are shared across all `--multi-user` profiles, so you only install the pack once.
+
+### 2. Copy the 18 workflows to each user
+
+`ComfyUI-LTXVideo` bundles the workflows under `example_workflows/2.5/`, which ComfyUI does not auto-register in the **Workflows** sidebar. Copy them into each user's `workflows/` folder (check `ls ComfyUI/user/` for each `<user-dir>`):
+
+```bash
+mkdir -p ComfyUI/user/<user-dir>/workflows
+cp -r ComfyUI/custom_nodes/*/example_workflows/2.5 ComfyUI/user/<user-dir>/workflows/ltx-2.5
+```
+
+Refresh the browser and open them from **Workflows → `ltx-2.5/`**. *(Note: the example graphs default to `ltx-2.5-22b-distilled-transformer-bf16.safetensors` by name — switch the transformer dropdown to the installed `int8-convrot` file, and use `LTX_WITH_LORAS=1 ./comfy-setup.sh` or ComfyUI's **Download all** for any IC-LoRAs a graph uses.)*
+
 ## Memory on 128 GB unified
 
 The Spark's CPU and GPU share one 128 GB pool, so "how much does generation need" is the whole
