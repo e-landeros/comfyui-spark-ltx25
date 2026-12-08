@@ -298,11 +298,39 @@ else
 fi
 rm -rf "$d"
 
-# ---------------------------------------------------------------- 12. invariants
+# ---------------------------------------------------------------- 12. --enable-manager flag & ENABLE_MANAGER env
+d="$(mktemp -d)"; make_repo "$d"
+out="$(PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && grep -q -- "--enable-manager" "$d/cmdlog"; then
+  ok "default start passes --enable-manager"
+else
+  bad "default start missing --enable-manager (rc=$rc cmd='$(cat "$d/cmdlog")')"
+fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+out="$(ENABLE_MANAGER=0 PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && ! grep -q -- "--enable-manager" "$d/cmdlog"; then
+  ok "ENABLE_MANAGER=0 env omits --enable-manager"
+else
+  bad "ENABLE_MANAGER=0 env passed --enable-manager (rc=$rc out='$out' cmd='$(cat "$d/cmdlog")')"
+fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+out="$(ENABLE_MANAGER=0 PYSTUB=record start_out "$d" --enable-manager)"; rc=$?
+if [[ $rc = 0 ]] && grep -q -- "--enable-manager" "$d/cmdlog"; then
+  ok "--enable-manager flag overrides ENABLE_MANAGER=0"
+else
+  bad "--enable-manager flag failed (rc=$rc out='$out' cmd='$(cat "$d/cmdlog")')"
+fi
+rm -rf "$d"
+
+# ---------------------------------------------------------------- 13. invariants
 if bash -n "$REPO/comfy-start.sh" && shellcheck -x "$REPO/comfy-start.sh" >/dev/null 2>&1; then
   ok "comfy-start.sh lint-clean"; else bad "comfy-start.sh lint-clean"; fi
 hout="$(bash "$REPO/comfy-start.sh" --help 2>/dev/null)"
-if [[ "$hout" == *Usage* ]]; then ok "--help intact"; else bad "--help broken"; fi
+if [[ "$hout" == *Usage* && "$hout" == *--enable-manager* ]]; then ok "--help intact and documents --enable-manager"; else bad "--help broken or missing --enable-manager"; fi
 
 echo
 echo "pass=$pass fail=$fail"

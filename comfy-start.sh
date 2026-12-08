@@ -16,9 +16,10 @@ Preflight-check memory and disk, then start ComfyUI detached on \$HOST:\$PORT
 (state/<host>/comfy.log holds the server log; state/<host>/comfy.pid the server pid).
 
 Options:
-  --foreground   run attached to this terminal instead (Ctrl-C stops)
-  --multi-user   enable ComfyUI per-user profiles (--multi-user)
-  --help         show this help and exit
+  --foreground      run attached to this terminal instead (Ctrl-C stops)
+  --multi-user      enable ComfyUI per-user profiles (--multi-user)
+  --enable-manager  enable ComfyUI Manager (--enable-manager)
+  --help            show this help and exit
 EOF
 }
 
@@ -80,6 +81,9 @@ launch() {
     if [[ "${MULTI_USER:-0}" = "1" ]]; then
         cmd_args+=(--multi-user)
     fi
+    if [[ "${ENABLE_MANAGER:-0}" = "1" ]]; then
+        cmd_args+=(--enable-manager)
+    fi
     url="$(display_url)"
     baseline="$(mem_available_gib)"   # GiB; stored as MiB for stop-side deltas
     mkdir -p "$HOST_STATE_DIR"
@@ -111,6 +115,7 @@ main() {
         case "$1" in
             --foreground) FOREGROUND=1 ;;
             --multi-user) MULTI_USER=1 ;;
+            --enable-manager) ENABLE_MANAGER=1 ;;
             --help) usage; return 0 ;;
             *) err "unknown option: $1"; usage >&2; return 2 ;;
         esac
