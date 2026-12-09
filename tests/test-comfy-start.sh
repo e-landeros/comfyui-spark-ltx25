@@ -354,6 +354,34 @@ else
 fi
 rm -rf "$d"
 
+# ---------------------------------------------------------------- 13b. ALLOW_FLAGGED_NODEPACKS
+d="$(mktemp -d)"; make_repo "$d"
+out="$(PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && grep -q '^allow_flagged_nodepack_install = true$' "$d/ComfyUI/user/__manager/config.ini" 2>/dev/null; then
+  ok "default start configures allow_flagged_nodepack_install = true"
+else
+  bad "default start missing allow_flagged_nodepack_install = true (rc=$rc)"
+fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+out="$(ALLOW_FLAGGED_NODEPACKS=0 PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && [[ ! -e "$d/ComfyUI/user/__manager/config.ini" ]]; then
+  ok "ALLOW_FLAGGED_NODEPACKS=0 skips Manager config.ini"
+else
+  bad "ALLOW_FLAGGED_NODEPACKS=0 touched Manager config.ini (rc=$rc)"
+fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+out="$(ENABLE_MANAGER=0 PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && [[ ! -e "$d/ComfyUI/user/__manager/config.ini" ]]; then
+  ok "ENABLE_MANAGER=0 skips Manager config.ini"
+else
+  bad "ENABLE_MANAGER=0 touched Manager config.ini (rc=$rc)"
+fi
+rm -rf "$d"
+
 # ---------------------------------------------------------------- 14. invariants
 if bash -n "$REPO/comfy-start.sh" && shellcheck -x "$REPO/comfy-start.sh" >/dev/null 2>&1; then
   ok "comfy-start.sh lint-clean"; else bad "comfy-start.sh lint-clean"; fi

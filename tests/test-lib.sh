@@ -131,6 +131,52 @@ else
 fi
 rm -rf "$sb"
 
+# 14c. ensure_manager_config creates/updates ComfyUI/user/__manager/config.ini idempotently
+sb="$(mktemp -d)"
+ini="$sb/ComfyUI/user/__manager/config.ini"
+bash -euo pipefail -c 'source "$PWD/scripts/lib.sh"; ensure_manager_config "'"$ini"'"' 2>/dev/null
+if [[ -f "$ini" ]] && grep -q '^\[default\]$' "$ini" && grep -q '^allow_flagged_nodepack_install = true$' "$ini"; then
+  ok "ensure_manager_config creates config.ini when absent"
+else
+  bad "ensure_manager_config creates config.ini when absent"
+fi
+
+cat >"$ini" <<'EOF'
+[default]
+network_mode = public
+security_level = normal
+EOF
+bash -euo pipefail -c 'source "$PWD/scripts/lib.sh"; ensure_manager_config "'"$ini"'"' 2>/dev/null
+if grep -q '^network_mode = public$' "$ini" && grep -q '^security_level = normal$' "$ini" && grep -q '^allow_flagged_nodepack_install = true$' "$ini"; then
+  ok "ensure_manager_config inserts key into existing [default] preserving other keys"
+else
+  bad "ensure_manager_config inserts key into existing [default] preserving other keys"
+fi
+
+cat >"$ini" <<'EOF'
+[default]
+allow_flagged_nodepack_install = false
+security_level = normal
+EOF
+bash -euo pipefail -c 'source "$PWD/scripts/lib.sh"; ensure_manager_config "'"$ini"'"' 2>/dev/null
+if grep -q '^allow_flagged_nodepack_install = true$' "$ini" && ! grep -q 'false' "$ini" && grep -q '^security_level = normal$' "$ini"; then
+  ok "ensure_manager_config flips false -> true under [default]"
+else
+  bad "ensure_manager_config flips false -> true under [default]"
+fi
+
+cat >"$ini" <<'EOF'
+[other]
+foo = bar
+EOF
+bash -euo pipefail -c 'source "$PWD/scripts/lib.sh"; ensure_manager_config "'"$ini"'"' 2>/dev/null
+if grep -q '^\[default\]$' "$ini" && grep -q '^allow_flagged_nodepack_install = true$' "$ini" && grep -q '^foo = bar$' "$ini"; then
+  ok "ensure_manager_config appends [default] when missing"
+else
+  bad "ensure_manager_config appends [default] when missing"
+fi
+rm -rf "$sb"
+
 # ---------------------------------------------------------------- entrypoint skeletons
 for s in comfy-setup.sh comfy-start.sh comfy-stop.sh; do
   # 15. exists and executable

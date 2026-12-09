@@ -137,3 +137,46 @@ state_set() {  # state_set <key> <value>
     printf '%s=%s\n' "$1" "$2" >>"$tmp"
     mv "$tmp" "$f"
 }
+
+# --- ensure ComfyUI-Manager allows flagged Registry node packs (e.g. rgthree,
+#     KJNodes) when listening on 0.0.0.0; idempotent, preserves existing keys.
+ensure_manager_config() {
+    local ini="${1:-$REPO_ROOT/ComfyUI/user/__manager/config.ini}"
+    local tmp="${ini}.tmp.$$"
+    mkdir -p "$(dirname "$ini")"
+    if [[ ! -f "$ini" ]]; then
+        printf '[default]\nallow_flagged_nodepack_install = true\n' >"$tmp"
+        mv "$tmp" "$ini"
+        return 0
+    fi
+    awk '
+        BEGIN { in_def = 0; seen_def = 0; wrote_key = 0 }
+        /^\[.*\]$/ {
+            if (in_def && !wrote_key) {
+                print "allow_flagged_nodepack_install = true"
+                wrote_key = 1
+            }
+            in_def = ($0 == "[default]")
+            if (in_def) seen_def = 1
+            print
+            next
+        }
+        in_def && /^[[:space:]]*allow_flagged_nodepack_install[[:space:]]*=/ {
+            if (!wrote_key) {
+                print "allow_flagged_nodepack_install = true"
+                wrote_key = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (in_def && !wrote_key) {
+                print "allow_flagged_nodepack_install = true"
+            } else if (!seen_def) {
+                print "[default]"
+                print "allow_flagged_nodepack_install = true"
+            }
+        }
+    ' "$ini" >"$tmp"
+    mv "$tmp" "$ini"
+}

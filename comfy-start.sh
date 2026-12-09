@@ -84,6 +84,9 @@ launch() {
     fi
     if [[ "${ENABLE_MANAGER:-0}" = "1" ]]; then
         cmd_args+=(--enable-manager)
+        if [[ "${ALLOW_FLAGGED_NODEPACKS:-0}" = "1" ]]; then
+            ensure_manager_config
+        fi
     fi
     if [[ -n "${FRONT_END_VERSION:-}" ]]; then
         cmd_args+=(--front-end-version "$FRONT_END_VERSION")

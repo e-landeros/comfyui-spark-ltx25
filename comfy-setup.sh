@@ -145,6 +145,9 @@ stage_env() {
     fi
 
     if verify_torch; then
+        if [[ "${ENABLE_MANAGER:-0}" = "1" && "${ALLOW_FLAGGED_NODEPACKS:-0}" = "1" ]] && [[ -d "$REPO_ROOT/ComfyUI" ]]; then
+            ensure_manager_config
+        fi
         state_set stage_env "done"
         if (( ! need_install )); then
             log "stage env: ok (cached)"
