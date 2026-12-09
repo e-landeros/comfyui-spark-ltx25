@@ -326,11 +326,43 @@ else
 fi
 rm -rf "$d"
 
-# ---------------------------------------------------------------- 13. invariants
+# ---------------------------------------------------------------- 13. --front-end-version & FRONT_END_VERSION
+d="$(mktemp -d)"; make_repo "$d"
+out="$(PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && grep -q -- "--front-end-version Comfy-Org/ComfyUI_frontend@latest" "$d/cmdlog"; then
+  ok "default start passes --front-end-version Comfy-Org/ComfyUI_frontend@latest"
+else
+  bad "default start missing --front-end-version (rc=$rc cmd='$(cat "$d/cmdlog")')"
+fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+out="$(FRONT_END_VERSION="" PYSTUB=record start_out "$d")"; rc=$?
+if [[ $rc = 0 ]] && ! grep -q -- "--front-end-version" "$d/cmdlog"; then
+  ok "empty FRONT_END_VERSION omits --front-end-version"
+else
+  bad "empty FRONT_END_VERSION still passed flag (rc=$rc cmd='$(cat "$d/cmdlog")')"
+fi
+rm -rf "$d"
+
+d="$(mktemp -d)"; make_repo "$d"
+out="$(PYSTUB=record start_out "$d" --front-end-version Comfy-Org/ComfyUI_frontend@1.0.0)"; rc=$?
+if [[ $rc = 0 ]] && grep -q -- "--front-end-version Comfy-Org/ComfyUI_frontend@1.0.0" "$d/cmdlog"; then
+  ok "--front-end-version flag overrides default"
+else
+  bad "--front-end-version flag failed (rc=$rc out='$out' cmd='$(cat "$d/cmdlog")')"
+fi
+rm -rf "$d"
+
+# ---------------------------------------------------------------- 14. invariants
 if bash -n "$REPO/comfy-start.sh" && shellcheck -x "$REPO/comfy-start.sh" >/dev/null 2>&1; then
   ok "comfy-start.sh lint-clean"; else bad "comfy-start.sh lint-clean"; fi
 hout="$(bash "$REPO/comfy-start.sh" --help 2>/dev/null)"
-if [[ "$hout" == *Usage* && "$hout" == *--enable-manager* ]]; then ok "--help intact and documents --enable-manager"; else bad "--help broken or missing --enable-manager"; fi
+if [[ "$hout" == *Usage* && "$hout" == *--enable-manager* && "$hout" == *--front-end-version* ]]; then
+  ok "--help intact and documents --enable-manager and --front-end-version"
+else
+  bad "--help broken or missing flags"
+fi
 
 echo
 echo "pass=$pass fail=$fail"
