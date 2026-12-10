@@ -37,7 +37,7 @@ User stories
 - Python 3.12 venv via uv, inside the repo (`./.venv`, git-ignored)
 - PyTorch cu130 wheels (`--index-url https://download.pytorch.org/whl/cu130`) — Spark pattern from
   NVIDIA's dgx-spark-playbooks
-- ComfyUI, pinned to a recent stable tag (record the tag in `scripts/config.env`)
+- ComfyUI, defaulting to newest stable `vX.Y[.Z]` tag (overridable via `COMFYUI_TAG=<tag|branch>` in `scripts/config.env` or env; updated in place via `--update-comfyui`)
 - `huggingface_hub` CLI (`hf`) for authenticated downloads with resume
 - ComfyUI's bundled `comfyui-workflow-templates` provides the LTX-2.5 templates — no custom nodes
 
@@ -62,9 +62,11 @@ empty, README documents all 15 with sizes).
 
 ```bash
 # setup (idempotent; safe on every run)
-./comfy-setup.sh                 # full install/verify; prompts for HF token on first run
+./comfy-setup.sh                    # full install/verify; prompts for HF token on first run
+./comfy-setup.sh --update-comfyui   # update ComfyUI in place (latest v* tag or ff-pull current branch)
+COMFYUI_TAG=master ./comfy-setup.sh # switch to or install a branch/tag ref in place
 LTX_WITH_LORAS=1 ./comfy-setup.sh
-./comfy-setup.sh --check         # verify only, change nothing (CI/cron friendly)
+./comfy-setup.sh --check            # verify only, change nothing (CI/cron friendly)
 
 # lifecycle
 ./comfy-start.sh                 # preflight + launch detached on :8188

@@ -129,3 +129,26 @@ Source: tasks/plan.md ← spec/SPEC-comfyui-spark-ltx25.md
   - Acceptance: `scripts/config.env` defines `ALLOW_FLAGGED_NODEPACKS:=1`; `ensure_manager_config` in `scripts/lib.sh` idempotently sets `allow_flagged_nodepack_install = true` under `[default]` in `ComfyUI/user/__manager/config.ini` (preserving existing sections/keys); `comfy-start.sh` calls it when `ENABLE_MANAGER=1` and `ALLOW_FLAGGED_NODEPACKS=1`; `comfy-setup.sh` calls it in `stage_env` when `ALLOW_FLAGGED_NODEPACKS=1`; setting `ALLOW_FLAGGED_NODEPACKS=0` or `ENABLE_MANAGER=0` skips modifying `config.ini`.
   - Verify: TDD tests in `tests/test-lib.sh` and `tests/test-comfy-start.sh`; `./scripts/lint.sh` and all test suites green.
   - Files: `scripts/config.env`, `scripts/lib.sh`, `comfy-start.sh`, `comfy-setup.sh`, `tests/test-lib.sh`, `tests/test-comfy-start.sh`, `tasks/todo.md`
+
+## Phase 6: ComfyUI Branch Support & In-Place Updates (`spec/SPEC-comfyui-branch-update.md`)
+
+- [x] Task 22: Branch-aware ref detection, state tracking, and `--check` (`comfy-setup.sh`, `tests/test-setup-env.sh`)
+  - Acceptance: `clone_comfyui()` checks out branches (`master`) or tags (`v*`) cleanly and preserves `models/`, `user/`, and `custom_nodes/` if replacing a broken directory; `comfyui_current_ref()` resolves active branch (`symbolic-ref`) before tag (`describe`) and short SHA; `stage_env()` recovers `comfyui_tag=master` when `setup.state` is missing; `--check` passes on `master` and exits `1` when an explicit `COMFYUI_TAG` differs from the checkout.
+  - Verify: `bash tests/test-setup-env.sh` passes new branch/ref tests after red-first check; `./scripts/lint.sh` green.
+  - Dependencies: None
+  - Files: `comfy-setup.sh`, `tests/test-setup-env.sh`
+
+- [x] Task 23: `--update-comfyui` flag and in-place tag/branch switching (`comfy-setup.sh`, `tests/test-setup-env.sh`)
+  - Acceptance: `--update-comfyui` updates a tag checkout in place to `latest_comfyui_tag()` or fast-forward pulls a branch checkout (`master`), and explicit `COMFYUI_TAG` drift switches in place (tag↔branch or tag↔tag); preserves `ComfyUI/models/`, `ComfyUI/user/`, and `ComfyUI/custom_nodes/`; fails cleanly (`die`, no `git reset --hard`) on dirty tracked files or non-fast-forward branches; re-installs `requirements.txt` and `manager_requirements.txt` with `--extra-index-url "$TORCH_INDEX"` and re-verifies CUDA torch without re-installing torch when healthy.
+  - Verify: `bash tests/test-setup-env.sh` passes real-git local bare-repo update/switch tests after red-first check; `./scripts/lint.sh` green.
+  - Dependencies: Task 22
+  - Files: `comfy-setup.sh`, `tests/test-setup-env.sh`
+
+- [x] Task 24: Update `--help`, `scripts/config.env`, `README.md`, and run full verification + review (`comfy-setup.sh`, `scripts/config.env`, `README.md`, `spec/`)
+  - Acceptance: `comfy-setup.sh --help` documents `--update-comfyui` and `COMFYUI_TAG=<ref>` (tags and branches); `scripts/config.env` documents tags/branches while keeping `COMFYUI_TAG=""` default; `README.md` documents `--update-comfyui`, `COMFYUI_TAG`, and server restart note; `./scripts/lint.sh` and `tests/test-*.sh` green; multi-axis code review passes; delta spec marked `Status: implemented` and outcome folded into `spec/SPEC-comfyui-spark-ltx25.md`.
+  - Verify: `./scripts/lint.sh` and `bash tests/test-setup-env.sh` (plus `test-lib.sh`, `test-setup-auth.sh`, `test-setup-models.sh`, `test-setup-loras.sh`, `test-comfy-start.sh`, `test-comfy-stop.sh`, `test-comfy-loras.sh`, `test-lint.sh`).
+  - Dependencies: Task 23
+  - Files: `comfy-setup.sh`, `scripts/config.env`, `README.md`, `spec/SPEC-comfyui-branch-update.md`, `spec/SPEC-comfyui-spark-ltx25.md`, `tasks/todo.md`
+
+### Checkpoint: Phase 6 Complete
+- [x] All acceptance criteria in `spec/SPEC-comfyui-branch-update.md` verified; lint + test suites green; review complete.

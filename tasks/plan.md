@@ -109,3 +109,24 @@ draft in parallel with T8/T9; T11/T12 strictly last, owner-gated.
 ## Open Questions
 
 - None carried; the three spec questions were answered (latest-stable pin, 70 GiB warn, y/n prompt).
+
+---
+
+## Delta Plan: ComfyUI Branch Support & In-Place Updates
+
+Source spec: spec/SPEC-comfyui-branch-update.md
+
+### Architecture Decisions
+
+- **Keep controlled `v*` tags as default.** Empty `COMFYUI_TAG` in `scripts/config.env` continues resolving `latest_comfyui_tag()` (`vX.Y[.Z]`, e.g. `v0.48.0`), while `COMFYUI_TAG=master` (or any branch/tag) works as an explicit override.
+- **In-place git updates, never `rm -rf ComfyUI/`.** Existing valid checkouts update via targeted `git fetch` + branch/tag checkout + `git merge --ff-only`, preserving `ComfyUI/models/`, `ComfyUI/user/`, and `ComfyUI/custom_nodes/` and failing cleanly on dirty tracked files or non-fast-forward history.
+- **Ref detection order:** `git symbolic-ref --short HEAD` (branch, e.g. `master`) → `git describe --tags --exact-match` (tag, e.g. `v0.48.0`) → `git rev-parse --short HEAD` (detached commit), stored under `comfyui_tag` in `state/setup.state`.
+- **Two-tier pip install preserved:** Extract `install_comfyui_reqs()` (`requirements.txt` + `manager_requirements.txt` with `--extra-index-url "$TORCH_INDEX"`) so updates/switches keep `cu130` PyTorch wheels intact without re-downloading `torch` unless `verify_torch` fails.
+
+### Task List (Phase 6)
+
+- **Task 22 — Branch-aware ref tracking & `--check` (`comfy-setup.sh`, `tests/test-setup-env.sh`).**
+- **Task 23 — `--update-comfyui` & in-place ref switching (`comfy-setup.sh`, `tests/test-setup-env.sh`).**
+- **Task 24 — `--help`, `config.env`, `README.md`, full lint/test verification, and spec finalization.**
+
+### Checkpoint: Complete — `./scripts/lint.sh`, all `tests/test-*.sh` suites green, and multi-axis review passed.

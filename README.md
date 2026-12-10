@@ -50,13 +50,18 @@ gated), downloads the 6 model files below. Every later run verifies each piece a
 what's missing — a completed 21 GB download is never re-transferred.
 
 ```bash
-./comfy-setup.sh                  # install / repair
-LTX_WITH_LORAS=1 ./comfy-setup.sh # also fetch the IC-LoRAs
-./comfy-setup.sh --check          # verify only, change nothing, exit 1 if anything's absent
+./comfy-setup.sh                    # install / repair (keeps existing ComfyUI ref)
+./comfy-setup.sh --update-comfyui   # update ComfyUI in place (latest v* tag, or ff-pull current branch)
+COMFYUI_TAG=v0.48.0 ./comfy-setup.sh # pin or switch to a specific release tag (or COMFYUI_TAG=master)
+LTX_WITH_LORAS=1 ./comfy-setup.sh   # also fetch the IC-LoRAs
+./comfy-setup.sh --check            # verify only, change nothing, exit 1 if anything's absent
 ```
 
 Interrupted downloads resume: the `hf` CLI picks up where a killed transfer left off, and
-setup re-runs are safe at any time.
+setup re-runs are safe at any time. Updating or switching `ComfyUI/` via `--update-comfyui`
+or `COMFYUI_TAG=<ref>` runs in place (preserving `ComfyUI/models/`, `ComfyUI/user/`, and
+`ComfyUI/custom_nodes/`) and re-installs `requirements.txt` against the `cu130` extra index;
+if ComfyUI is running, restart it afterwards with `./comfy-stop.sh && ./comfy-start.sh`.
 
 ### `comfy-start.sh` — warn-only pre-flight + detached launch
 
