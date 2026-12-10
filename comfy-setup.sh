@@ -7,10 +7,11 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib.sh"
 
 CHECK_ONLY=0
+UPDATE_COMFYUI=0
 WITH_LORAS="${LTX_WITH_LORAS:-}"
 
-COMFYUI_URL="https://github.com/Comfy-Org/ComfyUI"
-TORCH_INDEX="https://download.pytorch.org/whl/cu130"
+COMFYUI_URL="${COMFYUI_URL:-https://github.com/Comfy-Org/ComfyUI}"
+TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu130}"
 
 usage() {
     cat <<EOF
@@ -19,12 +20,13 @@ Usage: comfy-setup.sh [options]
 Install or repair the local ComfyUI + LTX-2.5 stack. Safe to re-run any time.
 
 Options:
-  --check        verify only; change nothing (exit 1 listing what is missing)
-  --with-loras   also fetch the official IC-LoRAs (same as LTX_WITH_LORAS=1)
-  --help         show this help and exit
+  --check            verify only; change nothing (exit 1 listing what is missing)
+  --update-comfyui   update existing ComfyUI/ (latest v* tag, or pull current branch)
+  --with-loras       also fetch the official IC-LoRAs (same as LTX_WITH_LORAS=1)
+  --help             show this help and exit
 
 Environment:
-  COMFYUI_TAG=<tag>    pin a ComfyUI release (default: newest stable tag)
+  COMFYUI_TAG=<ref>    pin a ComfyUI tag or branch, e.g. v0.48.0 or master (default: newest v* tag)
   LTX_WITH_LORAS=1|0   force-yes / force-skip the IC-LoRA prompt
   HF_TOKEN             taken from .env when present; prompted for otherwise
 EOF
@@ -57,17 +59,23 @@ latest_comfyui_tag() {
     printf '%s' "$tag"
 }
 
-# --- torch + ComfyUI deps into .venv; cu130 index first, extra-index for reqs
-install_torch_and_reqs() {
+# --- ComfyUI + Manager Python deps into .venv using cu130 as extra index
+install_comfyui_reqs() {
     local py="$REPO_ROOT/.venv/bin/python"
-    log "installing torch+torchvision+torchaudio (cu130) — large download"
-    uv pip install --python "$py" torch torchvision torchaudio --index-url "$TORCH_INDEX"
     log "installing ComfyUI requirements"
     uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/requirements.txt" --extra-index-url "$TORCH_INDEX"
     if [[ -f "$REPO_ROOT/ComfyUI/manager_requirements.txt" ]]; then
         log "installing ComfyUI Manager requirements"
         uv pip install --python "$py" -r "$REPO_ROOT/ComfyUI/manager_requirements.txt" --extra-index-url "$TORCH_INDEX"
     fi
+}
+
+# --- torch + ComfyUI deps into .venv; cu130 index first, extra-index for reqs
+install_torch_and_reqs() {
+    local py="$REPO_ROOT/.venv/bin/python"
+    log "installing torch+torchvision+torchaudio (cu130) — large download"
+    uv pip install --python "$py" torch torchvision torchaudio --index-url "$TORCH_INDEX"
+    install_comfyui_reqs
 }
 
 # --- verify the venv imports torch/torchvision/torchaudio with CUDA support
@@ -86,62 +94,172 @@ comfyui_checkout_ok() {
         && git -C "$REPO_ROOT/ComfyUI" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 
-# --- clone ComfyUI at tag into a staging dir and swap cleanly (preserving models/)
-clone_comfyui() {
-    local tag="$1" tmp="$REPO_ROOT/ComfyUI.tmp.$$"
-    rm -rf "$tmp"
-    log "cloning ComfyUI at $tag"
-    git clone --no-checkout --filter=blob:none "$COMFYUI_URL" "$tmp"
-    git -C "$tmp" checkout --quiet "$tag"
-    if [[ -d "$REPO_ROOT/ComfyUI/models" ]]; then
-        rm -rf "$tmp/models"
-        mv "$REPO_ROOT/ComfyUI/models" "$tmp/models"
+# --- active branch name when ComfyUI HEAD is on a branch; empty when detached
+comfyui_current_branch() {
+    local dir="$REPO_ROOT/ComfyUI" branch=""
+    branch="$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null || true)"
+    if [[ -n "$branch" ]]; then
+        printf '%s' "$branch"
     fi
-    rm -rf "$REPO_ROOT/ComfyUI"
-    mv "$tmp" "$REPO_ROOT/ComfyUI"
-    state_set comfyui_tag "$tag"
 }
 
-# --- stage env: uv + venv + torch(cu130) + ComfyUI checkout at a pinned tag.
-#     Skips work recorded done in state, but ALWAYS re-verifies the checkout and
-#     venv: a missing checkout or broken venv is repaired automatically.
-stage_env() {
-    local cur recorded_tag want tag
-    cur="$(state_get stage_env)"
-    local stage_done=0
-    [[ "$cur" = "done" ]] && stage_done=1
+# --- current checkout ref: branch name, else exact tag, else short commit SHA
+comfyui_current_ref() {
+    local dir="$REPO_ROOT/ComfyUI" ref=""
+    ref="$(comfyui_current_branch)"
+    if [[ -n "$ref" ]]; then
+        printf '%s' "$ref"
+        return 0
+    fi
+    ref="$(git -C "$dir" describe --tags --exact-match 2>/dev/null || true)"
+    if [[ -n "$ref" ]]; then
+        printf '%s' "$ref"
+        return 0
+    fi
+    ref="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)"
+    if [[ "$ref" =~ ^[0-9a-fA-F]{7,}$ ]]; then
+        printf '%s' "$ref"
+    fi
+}
 
-    local need_install=0
+# --- resolve target ComfyUI ref when updating or cloning
+resolve_comfyui_target() {
+    local mode="$1" recorded="${2:-}" branch=""
+    if [[ -n "${COMFYUI_TAG:-}" ]]; then
+        printf '%s' "$COMFYUI_TAG"
+        return 0
+    fi
+    if [[ "$mode" = "update" ]]; then
+        branch="$(comfyui_current_branch)"
+        if [[ -n "$branch" ]]; then
+            printf '%s' "$branch"
+            return 0
+        fi
+        latest_comfyui_tag
+        return 0
+    fi
+    if [[ -n "$recorded" ]]; then
+        printf '%s' "$recorded"
+    else
+        latest_comfyui_tag
+    fi
+}
+
+# --- clone ComfyUI at branch/tag into a staging dir and swap cleanly
+clone_comfyui() {
+    local ref="$1" tmp="$REPO_ROOT/ComfyUI.tmp.$$" d
+    rm -rf "$tmp"
+    log "cloning ComfyUI at $ref"
+    git clone --no-checkout --filter=blob:none "$COMFYUI_URL" "$tmp"
+    git -C "$tmp" checkout --quiet "$ref"
+    for d in models user custom_nodes; do
+        if [[ -d "$REPO_ROOT/ComfyUI/$d" ]]; then
+            rm -rf "${tmp:?}/$d"
+            mv "$REPO_ROOT/ComfyUI/$d" "$tmp/$d"
+        fi
+    done
+    rm -rf "$REPO_ROOT/ComfyUI"
+    mv "$tmp" "$REPO_ROOT/ComfyUI"
+    state_set comfyui_tag "$ref"
+}
+
+# --- fetch release tags from origin without pulling unrelated remote branches
+fetch_comfyui_tags() {
+    local dir="$REPO_ROOT/ComfyUI"
+    git -C "$dir" fetch --force origin 'refs/tags/*:refs/tags/*' 2>/dev/null \
+        || git -C "$dir" fetch origin --tags 2>/dev/null
+}
+
+# --- fetch target branch or tags from origin and switch/ff-pull in place
+update_comfyui() {
+    local target="$1" dir="$REPO_ROOT/ComfyUI" is_branch=0 recorded=""
+    if ! git -C "$dir" diff --quiet || ! git -C "$dir" diff --cached --quiet; then
+        die "ComfyUI/ has uncommitted tracked changes — commit, stash, or discard them before updating"
+    fi
+    log "updating ComfyUI to $target"
+    if [[ "$target" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
+        fetch_comfyui_tags || die "failed to fetch $target from origin — check network"
+    elif git -C "$dir" fetch origin "+refs/heads/${target}:refs/remotes/origin/${target}" 2>/dev/null; then
+        is_branch=1
+    else
+        fetch_comfyui_tags || die "failed to fetch $target from origin — check network or ref name"
+    fi
+
+    if (( is_branch )); then
+        if git -C "$dir" show-ref --verify --quiet "refs/heads/$target"; then
+            git -C "$dir" checkout --quiet "$target"
+            git -C "$dir" merge --ff-only "origin/$target" \
+                || die "ComfyUI branch '$target' could not fast-forward — resolve local divergence manually"
+        else
+            git -C "$dir" checkout --quiet -b "$target" "origin/$target"
+        fi
+    else
+        git -C "$dir" checkout --quiet "$target" \
+            || die "failed to checkout ComfyUI ref '$target'"
+    fi
+
+    recorded="$(comfyui_current_ref)"
+    state_set comfyui_tag "${recorded:-$target}"
+}
+
+# --- stage env: uv + venv + torch(cu130) + ComfyUI checkout (tags or branches).
+#     Skips work recorded done in state, ALWAYS re-verifies checkout and venv,
+#     and updates/switches ComfyUI in place on --update-comfyui or COMFYUI_TAG drift.
+stage_env() {
+    local cur recorded_tag current_ref target
+    cur="$(state_get stage_env)"
+    local stage_done=0 need_install=0 need_update=0
+    [[ "$cur" = "done" ]] && stage_done=1
     (( ! stage_done )) && need_install=1
 
     if ! comfyui_checkout_ok; then
         (( stage_done )) && warn "stage env: ComfyUI checkout missing or incomplete — repairing"
         need_install=1
+    else
+        current_ref="$(comfyui_current_ref)"
+        if [[ -n "${COMFYUI_TAG:-}" && "$COMFYUI_TAG" != "$current_ref" ]]; then
+            need_update=1
+        elif (( UPDATE_COMFYUI )); then
+            need_update=1
+        fi
     fi
 
-    if (( need_install )); then
+    if (( need_install || need_update )); then
         ensure_uv
         if [[ ! -x "$REPO_ROOT/.venv/bin/python" ]]; then
             log "creating .venv (python 3.12)"
             uv venv "$REPO_ROOT/.venv" --python 3.12
         fi
-        recorded_tag="$(state_get comfyui_tag)"
-        want="${COMFYUI_TAG:-$recorded_tag}"
         if ! comfyui_checkout_ok; then
-            tag="${want:-$(latest_comfyui_tag)}"
-            clone_comfyui "$tag"
+            recorded_tag="$(state_get comfyui_tag)"
+            if (( UPDATE_COMFYUI )) && [[ -z "${COMFYUI_TAG:-}" && ( -z "$recorded_tag" || "$recorded_tag" =~ ^v[0-9]+(\.[0-9]+)*$ ) ]]; then
+                target="$(latest_comfyui_tag)"
+            else
+                target="$(resolve_comfyui_target clone "$recorded_tag")"
+            fi
+            clone_comfyui "$target"
+            install_torch_and_reqs
+        else
+            if (( need_update )); then
+                target="$(resolve_comfyui_target update)"
+                update_comfyui "$target"
+            fi
+            if (( need_install )) || ! verify_torch >/dev/null 2>&1; then
+                install_torch_and_reqs
+            else
+                install_comfyui_reqs
+            fi
+            need_install=1
         fi
-        install_torch_and_reqs
     fi
 
-    # Recover or check tag metadata when checkout exists
-    recorded_tag="$(state_get comfyui_tag)"
-    if [[ -z "$recorded_tag" ]] && comfyui_checkout_ok; then
-        recorded_tag="$(git -C "$REPO_ROOT/ComfyUI" describe --tags --exact-match 2>/dev/null || true)"
-        if [[ -n "$recorded_tag" ]]; then state_set comfyui_tag "$recorded_tag"; fi
-    fi
-    if [[ -n "${COMFYUI_TAG:-}" && -n "$recorded_tag" && "$COMFYUI_TAG" != "$recorded_tag" ]]; then
-        warn "ComfyUI is at $recorded_tag (requested COMFYUI_TAG=$COMFYUI_TAG); remove ComfyUI/ or checkout manually to switch"
+    # Recover or sync tag/branch metadata when checkout exists
+    if comfyui_checkout_ok; then
+        current_ref="$(comfyui_current_ref)"
+        recorded_tag="$(state_get comfyui_tag)"
+        if [[ -n "$current_ref" && "$current_ref" != "$recorded_tag" ]]; then
+            state_set comfyui_tag "$current_ref"
+        fi
     fi
 
     if verify_torch; then
@@ -445,6 +563,13 @@ check_env() {
     if ! comfyui_checkout_ok; then
         log "missing: ComfyUI checkout"
         missing=1
+    elif [[ -n "${COMFYUI_TAG:-}" ]]; then
+        local current_ref
+        current_ref="$(comfyui_current_ref)"
+        if [[ -n "$current_ref" && "$COMFYUI_TAG" != "$current_ref" ]]; then
+            log "mismatch: ComfyUI is at $current_ref (expected $COMFYUI_TAG)"
+            missing=1
+        fi
     fi
     verify_torch || { log "missing/broken: torch/CUDA wheel import in .venv"; missing=1; }
     if models_need_download; then
@@ -490,6 +615,7 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --check) CHECK_ONLY=1 ;;
+            --update-comfyui) UPDATE_COMFYUI=1 ;;
             --with-loras) WITH_LORAS=1 ;;
             --help) usage; return 0 ;;
             *) err "unknown option: $1"; usage >&2; return 2 ;;

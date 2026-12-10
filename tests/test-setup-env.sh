@@ -118,6 +118,47 @@ seed_venv() {
   PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" "$R/bin/uv" venv "$R/.venv" --python 3.12 >/dev/null
 }
 
+# make_real_git_repo <dest>: sandbox using REAL system git against a local bare
+# upstream repo (file://$R/upstream.git) while stubbing uv/curl/hf.
+make_real_git_repo() {
+  local R="$1" real_git
+  real_git="$(command -v git)"
+  make_repo "$R"
+  cat >"$R/bin/git" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" https://"* || " \$* " == *" http://"* ]]; then
+  echo "test-guard: unexpected network git call: \$*" >&2
+  exit 128
+fi
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$R/bin/git"
+  git init --bare -b master "$R/upstream.git" >/dev/null 2>&1
+  git -C "$R/upstream.git" config uploadpack.allowFilter true
+  git clone "file://$R/upstream.git" "$R/work" >/dev/null 2>&1
+  git -C "$R/work" config user.email test@example.com
+  git -C "$R/work" config user.name test
+  mkdir -p "$R/work/custom_nodes" "$R/work/comfy_extras"
+  printf 'print("comfy")\n' >"$R/work/main.py"
+  printf 'torch\n' >"$R/work/requirements.txt"
+  printf 'comfyui_manager==4.5\n' >"$R/work/manager_requirements.txt"
+  printf '# default node\n' >"$R/work/custom_nodes/websocket_image_save.py"
+  git -C "$R/work" add . && git -C "$R/work" commit -m "v0.47.3" >/dev/null 2>&1
+  git -C "$R/work" tag v0.47.3
+  git -C "$R/work" push origin master --tags >/dev/null 2>&1
+}
+
+run_real_setup() {
+  local R="$1"; shift
+  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" COMFYUI_URL="file://$R/upstream.git" \
+    bash "$R/comfy-setup.sh" "$@" </dev/null 2>&1)
+}
+run_real_setup_rc() {
+  local R="$1"; shift
+  (cd "$R" && env PATH="$R/bin:$PATH" CMDLOG="$R/cmdlog" COMFYUI_URL="file://$R/upstream.git" \
+    bash "$R/comfy-setup.sh" "$@" </dev/null >/dev/null 2>&1); echo $?
+}
+
 # run_setup <repo> [args...] — runs the SANDBOX copy of comfy-setup.sh inside the sandbox
 run_setup() {
   local R="$1"; shift
@@ -205,7 +246,7 @@ rm -rf "$d"
 
 # ---------------------------------------------------------------- COMFYUI_TAG pin override
 d="$(mktemp -d)"; make_repo "$d"
-(cd "$d" && PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" COMFYUI_TAG=v0.46.4 bash "$d/comfy-setup.sh" >/dev/null 2>&1)
+(cd "$d" && PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" COMFYUI_TAG=v0.46.4 bash "$d/comfy-setup.sh" </dev/null >/dev/null 2>&1)
 if tr -s ' ' <"$d/cmdlog" | grep -qE "checkout (--quiet )?v0.46.4|--branch v0.46.4"; then
   ok "COMFYUI_TAG=v0.46.4 override pins checkout"
 else
@@ -218,7 +259,7 @@ rm -rf "$d"
 d="$(mktemp -d)"; make_repo "$d"
 run_setup "$d" >/dev/null 2>&1
 : >"$d/cmdlog"
-out3="$(cd "$d" && PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" TORCH_OK=0 bash "$d/comfy-setup.sh" 2>/dev/null)"
+out3="$(cd "$d" && PATH="$d/bin:$PATH" CMDLOG="$d/cmdlog" TORCH_OK=0 bash "$d/comfy-setup.sh" </dev/null 2>/dev/null)"
 if [[ "$out3" != *"ok (cached)"* ]]; then
   ok "broken torch import not reported cached"
 else
@@ -359,12 +400,179 @@ else
 fi
 rm -rf "$d"
 
+# ---------------------------------------------------------------- branch/master support & --update-comfyui (real git against local bare upstream)
+# 1. fresh install with COMFYUI_TAG=master, state recovery on master, --check on master
+d="$(mktemp -d)"; make_real_git_repo "$d"
+printf 'class Ideogram46MagicPrompt: pass\n' >"$d/work/comfy_extras/nodes_ideogram4.py"
+git -C "$d/work" add . && git -C "$d/work" commit -m "ideogram on master" >/dev/null 2>&1
+git -C "$d/work" push origin master >/dev/null 2>&1
+
+out_m="$(COMFYUI_TAG=master run_real_setup "$d")"; rc=$?
+sym="$(git -C "$d/ComfyUI" symbolic-ref --short HEAD 2>/dev/null || true)"
+if [[ $rc = 0 && "$sym" = "master" && -f "$d/ComfyUI/comfy_extras/nodes_ideogram4.py" ]] \
+   && grep -q "^comfyui_tag=master$" "$d/state/setup.state" 2>/dev/null; then
+  ok "COMFYUI_TAG=master fresh install checks out master and records state"
+else
+  bad "COMFYUI_TAG=master fresh install (rc=$rc sym='$sym' state='$(cat "$d/state/setup.state" 2>/dev/null | tr '\n' ' ')' out='$out_m')"
+fi
+
+# Delete setup.state while ComfyUI is on master -> re-run recovers comfyui_tag=master
+rm -f "$d/state/setup.state"
+run_real_setup "$d" >/dev/null; rc_rec=$?
+if [[ $rc_rec = 0 ]] && grep -q "^comfyui_tag=master$" "$d/state/setup.state" 2>/dev/null; then
+  ok "re-run with missing setup.state recovers comfyui_tag=master on branch"
+else
+  bad "state recovery on master failed (rc=$rc_rec state='$(cat "$d/state/setup.state" 2>/dev/null | tr '\n' ' ')')"
+fi
+
+# --check passes on master and fails when explicit COMFYUI_TAG mismatches
+crc_m="$(run_real_setup_rc "$d" --check)"
+crc_m_eq="$(COMFYUI_TAG=master run_real_setup_rc "$d" --check)"
+crc_m_diff="$(COMFYUI_TAG=v0.47.3 run_real_setup_rc "$d" --check)"
+if [[ "$crc_m" = 0 && "$crc_m_eq" = 0 && "$crc_m_diff" != 0 ]]; then
+  ok "--check passes on master and catches explicit COMFYUI_TAG mismatch"
+else
+  bad "--check on master failed (plain=$crc_m eq=$crc_m_eq diff=$crc_m_diff)"
+fi
+rm -rf "$d"
+
+# 2. broken ComfyUI repair via clone_comfyui preserves models/, user/, and custom_nodes/
+d="$(mktemp -d)"; make_real_git_repo "$d"
+run_real_setup "$d" >/dev/null
+mkdir -p "$d/ComfyUI/models/loras" "$d/ComfyUI/user/default/workflows" "$d/ComfyUI/custom_nodes/ComfyUI-LTXVideo"
+printf 'keep-lora' >"$d/ComfyUI/models/loras/keep.safetensors"
+printf '{"wf":1}' >"$d/ComfyUI/user/default/workflows/wf.json"
+printf '# custom' >"$d/ComfyUI/custom_nodes/ComfyUI-LTXVideo/node.py"
+rm -f "$d/ComfyUI/main.py"
+run_real_setup "$d" >/dev/null; rc_rep=$?
+if [[ $rc_rep = 0 && -f "$d/ComfyUI/main.py" ]] \
+   && [[ "$(cat "$d/ComfyUI/models/loras/keep.safetensors" 2>/dev/null)" = "keep-lora" ]] \
+   && [[ "$(cat "$d/ComfyUI/user/default/workflows/wf.json" 2>/dev/null)" = '{"wf":1}' ]] \
+   && [[ "$(cat "$d/ComfyUI/custom_nodes/ComfyUI-LTXVideo/node.py" 2>/dev/null)" = "# custom" ]]; then
+  ok "broken ComfyUI repair preserves models/, user/, and custom_nodes/"
+else
+  bad "broken ComfyUI repair lost user/custom_nodes/models (rc=$rc_rep)"
+fi
+rm -rf "$d"
+
+# 3. --update-comfyui on tagged checkout updates to newest v* tag in place, preserves dirs, keeps cu130 torch
+d="$(mktemp -d)"; make_real_git_repo "$d"
+run_real_setup "$d" >/dev/null
+mkdir -p "$d/ComfyUI/models/diffusion_models" "$d/ComfyUI/user/default/workflows" "$d/ComfyUI/custom_nodes/ComfyUI-LTXVideo"
+printf 'model-bytes' >"$d/ComfyUI/models/diffusion_models/m.safetensors"
+printf '{"ok":true}' >"$d/ComfyUI/user/default/workflows/mine.json"
+printf '# node' >"$d/ComfyUI/custom_nodes/ComfyUI-LTXVideo/node.py"
+
+printf 'class Ideogram46MagicPrompt: pass\n' >"$d/work/comfy_extras/nodes_ideogram4.py"
+printf 'torch\ncomfy-aimdo==0.6.2\n' >"$d/work/requirements.txt"
+printf 'comfyui_manager==4.6\n' >"$d/work/manager_requirements.txt"
+git -C "$d/work" add . && git -C "$d/work" commit -m "v0.48.0" >/dev/null 2>&1
+git -C "$d/work" tag v0.48.0
+git -C "$d/work" push origin master --tags >/dev/null 2>&1
+
+: >"$d/cmdlog"
+out_up="$(run_real_setup "$d" --update-comfyui)"; rc_up=$?
+desc_up="$(git -C "$d/ComfyUI" describe --tags --exact-match 2>/dev/null || true)"
+ntorch="$(grep -c "uv pip install .*torch torchvision torchaudio" "$d/cmdlog" || true)"
+nreq="$(grep -c "uv pip install .*requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130" "$d/cmdlog" || true)"
+nmreq="$(grep -c "uv pip install .*manager_requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130" "$d/cmdlog" || true)"
+if [[ $rc_up = 0 && "$desc_up" = "v0.48.0" && -f "$d/ComfyUI/comfy_extras/nodes_ideogram4.py" ]] \
+   && grep -q "^comfyui_tag=v0.48.0$" "$d/state/setup.state" 2>/dev/null \
+   && [[ "$(cat "$d/ComfyUI/models/diffusion_models/m.safetensors" 2>/dev/null)" = "model-bytes" ]] \
+   && [[ "$(cat "$d/ComfyUI/user/default/workflows/mine.json" 2>/dev/null)" = '{"ok":true}' ]] \
+   && [[ "$(cat "$d/ComfyUI/custom_nodes/ComfyUI-LTXVideo/node.py" 2>/dev/null)" = "# node" ]] \
+   && [[ "$ntorch" = 0 && "$nreq" -ge 1 && "$nmreq" -ge 1 ]]; then
+  ok "--update-comfyui bumps v0.47.3 -> v0.48.0 in place, preserves dirs, reinstalls reqs w/ cu130 extra-index"
+else
+  bad "--update-comfyui tag bump (rc=$rc_up desc='$desc_up' ntorch=$ntorch nreq=$nreq nmreq=$nmreq out='$out_up')"
+fi
+rm -rf "$d"
+
+# 4. --update-comfyui on master fast-forward pulls new commits and reinstalls requirements
+d="$(mktemp -d)"; make_real_git_repo "$d"
+COMFYUI_TAG=master run_real_setup "$d" >/dev/null
+mkdir -p "$d/ComfyUI/user" "$d/ComfyUI/custom_nodes"
+printf 'keep-user' >"$d/ComfyUI/user/u.txt"
+printf 'keep-cn' >"$d/ComfyUI/custom_nodes/cn.py"
+
+printf 'print("new")\n' >"$d/work/new_node.py"
+git -C "$d/work" add . && git -C "$d/work" commit -m "master update" >/dev/null 2>&1
+git -C "$d/work" push origin master >/dev/null 2>&1
+
+: >"$d/cmdlog"
+out_ff="$(run_real_setup "$d" --update-comfyui)"; rc_ff=$?
+sym_ff="$(git -C "$d/ComfyUI" symbolic-ref --short HEAD 2>/dev/null || true)"
+if [[ $rc_ff = 0 && "$sym_ff" = "master" && -f "$d/ComfyUI/new_node.py" ]] \
+   && grep -q "^comfyui_tag=master$" "$d/state/setup.state" 2>/dev/null \
+   && [[ "$(cat "$d/ComfyUI/user/u.txt" 2>/dev/null)" = "keep-user" ]] \
+   && [[ "$(cat "$d/ComfyUI/custom_nodes/cn.py" 2>/dev/null)" = "keep-cn" ]] \
+   && grep -q "requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130" "$d/cmdlog"; then
+  ok "--update-comfyui on master fast-forward pulls and preserves user/custom_nodes"
+else
+  bad "--update-comfyui master ff (rc=$rc_ff sym='$sym_ff' out='$out_ff')"
+fi
+rm -rf "$d"
+
+# 5. explicit COMFYUI_TAG switches tag -> master and master -> tag in place
+d="$(mktemp -d)"; make_real_git_repo "$d"
+run_real_setup "$d" >/dev/null
+mkdir -p "$d/ComfyUI/user" "$d/ComfyUI/custom_nodes"
+printf 'u1' >"$d/ComfyUI/user/u1.txt"
+printf 'c1' >"$d/ComfyUI/custom_nodes/c1.py"
+printf 'class Ideogram46MagicPrompt: pass\n' >"$d/work/comfy_extras/nodes_ideogram4.py"
+git -C "$d/work" add . && git -C "$d/work" commit -m "v0.48.0" >/dev/null 2>&1
+git -C "$d/work" tag v0.48.0
+printf 'print("tip")\n' >"$d/work/master_only.py"
+git -C "$d/work" add . && git -C "$d/work" commit -m "ahead of v0.48.0" >/dev/null 2>&1
+git -C "$d/work" push origin master --tags >/dev/null 2>&1
+
+rc_sw1="$(COMFYUI_TAG=master run_real_setup_rc "$d")"
+sym_sw1="$(git -C "$d/ComfyUI" symbolic-ref --short HEAD 2>/dev/null || true)"
+rc_sw2="$(COMFYUI_TAG=v0.48.0 run_real_setup_rc "$d")"
+desc_sw2="$(git -C "$d/ComfyUI" describe --tags --exact-match 2>/dev/null || true)"
+if [[ "$rc_sw1" = 0 && "$sym_sw1" = "master" ]] && grep -q "^comfyui_tag=v0.48.0$" "$d/state/setup.state" \
+   && [[ "$rc_sw2" = 0 && "$desc_sw2" = "v0.48.0" && ! -f "$d/ComfyUI/master_only.py" ]] \
+   && [[ "$(cat "$d/ComfyUI/user/u1.txt" 2>/dev/null)" = "u1" ]] \
+   && [[ "$(cat "$d/ComfyUI/custom_nodes/c1.py" 2>/dev/null)" = "c1" ]]; then
+  ok "COMFYUI_TAG switches tag -> master -> tag in place without losing user/custom_nodes"
+else
+  bad "COMFYUI_TAG ref switching (rc1=$rc_sw1 sym1='$sym_sw1' rc2=$rc_sw2 desc2='$desc_sw2')"
+fi
+rm -rf "$d"
+
+# 6. dirty tracked file or diverged master fails cleanly without git reset --hard
+d="$(mktemp -d)"; make_real_git_repo "$d"
+COMFYUI_TAG=master run_real_setup "$d" >/dev/null
+printf '# local edit\n' >>"$d/ComfyUI/main.py"
+printf 'print("upstream")\n' >"$d/work/up.py"
+git -C "$d/work" add . && git -C "$d/work" commit -m "upstream" >/dev/null 2>&1
+git -C "$d/work" push origin master >/dev/null 2>&1
+out_dirty="$(run_real_setup "$d" --update-comfyui)"; rc_dirty=$?
+if [[ $rc_dirty != 0 ]] && grep -q "# local edit" "$d/ComfyUI/main.py"; then
+  ok "dirty tracked file aborts update cleanly without overwriting local edits"
+else
+  bad "dirty tracked file handling (rc=$rc_dirty out='$out_dirty')"
+fi
+git -C "$d/ComfyUI" checkout -- main.py
+git -C "$d/ComfyUI" config user.email test@example.com
+git -C "$d/ComfyUI" config user.name test
+printf '# local commit\n' >"$d/ComfyUI/local.py"
+git -C "$d/ComfyUI" add local.py && git -C "$d/ComfyUI" commit -m "local diverge" >/dev/null 2>&1
+out_div="$(run_real_setup "$d" --update-comfyui)"; rc_div=$?
+if [[ $rc_div != 0 && -f "$d/ComfyUI/local.py" ]]; then
+  ok "diverged branch refuses non-fast-forward pull without losing local commit"
+else
+  bad "diverged branch handling (rc=$rc_div out='$out_div')"
+fi
+rm -rf "$d"
+
 # ---------------------------------------------------------------- repo invariants
 if bash -n "$REPO/comfy-setup.sh" && shellcheck -x "$REPO/comfy-setup.sh" >/dev/null 2>&1; then
   ok "comfy-setup.sh lint-clean"; else bad "comfy-setup.sh lint-clean"; fi
 if [[ -x "$REPO/comfy-setup.sh" ]]; then ok "comfy-setup.sh executable"; else bad "comfy-setup.sh executable"; fi
 hout="$(bash "$REPO/comfy-setup.sh" --help 2>/dev/null)"; hrc=$?
-if [[ $hrc = 0 && "$hout" == *Usage* ]]; then ok "--help intact"; else bad "--help intact"; fi
+if [[ $hrc = 0 && "$hout" == *Usage* && "$hout" == *"--update-comfyui"* && "$hout" == *"COMFYUI_TAG"* ]]; then
+  ok "--help intact and documents --update-comfyui"; else bad "--help missing --update-comfyui"; fi
 
 # lib.sh state helpers round-trip in isolation (sandbox STATE_DIR)
 sd="$(mktemp -d)"
